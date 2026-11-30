@@ -459,7 +459,7 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   결과가 한 명으로 읽히면 이름과 소속까지 맞춰 본 뒤 고릅니다.
   같은 이름이 여럿이면 직접 고를 수 있게 기다립니다.
   검색 결과가 없거나 담겼는지 확인하지 못한 사람이 있어도 묻지 않고 끝까지 진행합니다.
-  끝나면 확인이 필요한 사람을 한꺼번에 보여 주고, [결과 다시 보기]로 언제든 다시 볼 수 있습니다.
+  끝나면 확인이 필요한 사람을 한꺼번에 보여 주고, [결과 보기]로 언제든 다시 볼 수 있습니다.
   그때그때 확인하고 싶으면 [검색 설정]의 [중간에 확인]을 켜세요.
   추가 버튼을 누른 뒤에는 같은 창의 [선택된 사용자] 목록에 들어갔는지 확인합니다.
 
@@ -467,7 +467,8 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   이름만 같은 사람은 [이름 일치, 본인 확인 필요]에 표시합니다.
   전체 목록을 읽지 못하면 판정할 수 없는 항목은 [목록 읽기 미완료, 확인 보류]에 표시합니다.
   목록을 다 읽어서 누락이 확인된 사람만 [누락된 N명 소통메신저에 추가]로 다시 담을 수 있습니다.
-  [자동 선택] 탭의 [소통메신저와 비교]를 누르면 다시 비교할 수 있습니다.
+  [자동 선택] 탭의 [결과 보기]를 누르면 다시 비교할 수 있습니다.
+  소통메신저 창을 닫은 뒤에 누르면 마지막 자동 선택에서 확인이 필요한 사람을 보여 줍니다.
 
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -762,7 +763,7 @@ GUIDE_STEPS = {
          '[자동 선택 시작]을 누르면 같은 창에서 한 명씩 검색하고 목록에 추가됐는지 확인합니다.\n'
          '같은 이름이 여럿이면 직접 고를 수 있게 기다립니다. '
          '검색 결과가 없는 사람이 있어도 끝까지 진행하고, 끝난 뒤 한꺼번에 알려 줍니다. '
-         '[결과 다시 보기]로 언제든 다시 볼 수 있습니다.'),
+         '[결과 보기]로 언제든 다시 볼 수 있습니다.'),
     ],
     TARGET_EDUFINE: [
         ('input', 'input_text', '기관 명단을 넣으세요',
@@ -963,7 +964,7 @@ class MessengerCompareReport(tk.Toplevel):
         self.result = result
         self.on_add = on_add
         self.addable = list(result.missing) if result.complete else []
-        self.title('소통메신저와 비교')
+        self.title('결과 보기 (소통메신저와 맞춰 보기)')
         self.geometry(f'{ui.px(600)}x{ui.px(660)}')
         pending = len(result.pending) + len(result.no_name)
         ok = result.complete and len(result.inside) == total
@@ -2665,18 +2666,12 @@ class App:
             command=self._retry_failed
         )
         self.retry_failed_btn.pack(side='left', padx=3)
-        self.result_btn = M3Button(
-            btn_frame,
-            text='결과 다시 보기',
-            variant='tonal',
-            command=self._show_last_result
-        )
-        self.result_btn.pack(side='left', padx=3)
+        # [결과 보기] 하나로 합쳤다 (사용자 요청). 예전 [소통메신저와 비교] 와 [결과 다시 보기].
         self.compare_btn = M3Button(
             btn_frame,
-            text='소통메신저와 비교',
+            text='결과 보기',
             variant='outlined',
-            command=self._compare_with_messenger
+            command=self._show_results
         )
         self.compare_btn.pack(side='left', padx=3)
         M3Button(
@@ -4492,7 +4487,7 @@ class App:
         window = inside[0]
         bound = expected_window or getattr(self, '_run_dialog_hwnd', None)
         changed = ('비교할 [사용자 선택] 창이 바뀌었습니다. 쓰지 않는 창을 닫고 '
-                   '[소통메신저와 비교] 를 다시 눌러 주세요.')
+                   '[결과 보기] 를 다시 눌러 주세요.')
         if bound is not None and window != bound:
             return None, changed
         uia, why = self._uia()
@@ -4560,7 +4555,7 @@ class App:
             # 긴급 중지로 마우스가 화면 모서리에 있다. 움직이면 안전장치에 걸리고,
             # 사용자도 멈추려던 참이므로 마우스를 건드리지 않는다.
             return first, ('마우스가 화면 모서리에 있어 스크롤하지 않았습니다. '
-                           '[소통메신저와 비교] 를 다시 누르면 아래쪽까지 읽습니다')
+                           '[결과 보기] 를 다시 누르면 아래쪽까지 읽습니다')
         if home is None or not over_selected_window():
             return first, '선택된 목록이 가려져 있어 화면 읽기에서 찾은 줄만 사용했습니다.'
         collected = list(first)
@@ -4631,7 +4626,7 @@ class App:
             if quiet:
                 self.status_var.set(
                     previous_status
-                    + '  ·  소통메신저 명단은 읽지 못했습니다 ([소통메신저와 비교] 로 다시 시도)')
+                    + '  ·  소통메신저 명단은 읽지 못했습니다 ([결과 보기] 로 다시 시도)')
                 return None
             self.status_var.set('소통메신저 명단을 읽지 못했습니다')
             if self._offer_comtypes_install(why, self._compare_with_messenger):
@@ -4666,7 +4661,7 @@ class App:
         snapshot, why = self._read_messenger_selected(expected_window=window) if window else (None, '')
         if snapshot is None:
             self._mark_compare_result(reconcile.MessengerCompare(pending=candidates))
-            messagebox.showwarning('목록 다시 읽기 필요', why or '[소통메신저와 비교] 를 다시 눌러 주세요.')
+            messagebox.showwarning('목록 다시 읽기 필요', why or '[결과 보기] 를 다시 눌러 주세요.')
             return
         current = reconcile.compare_with_messenger(candidates, snapshot)
         self._mark_compare_result(current)
@@ -5549,7 +5544,7 @@ class App:
 
         head = f'{result_word}  ·  {reconcile.summary_line(tally, "명")}'
         self.status_var.set(head + ('  ← 빨간색 항목 확인' if tally.short else ''))
-        # [결과 다시 보기] 로 언제든 다시 열 수 있게 남긴다. 항목은 명단과 같은 것이라
+        # [결과 보기] 로 언제든 다시 열 수 있게 남긴다. 항목은 명단과 같은 것이라
         # 나중에 다시 실행하거나 비교해서 바뀐 상태가 그대로 보인다.
         self._last_run_items = run_items
         self._show_no_result_list(run_items)
@@ -5562,16 +5557,26 @@ class App:
             self._run_dialog_hwnd = None
             self._count_hwnd = None
 
+    def _show_results(self):
+        """[결과 보기]. 소통메신저 [사용자 선택] 창이 열려 있으면 목록을 다시 읽어 맞춰 보고,
+        닫혀 있으면 마지막 자동 선택에서 확인이 필요한 사람을 보여 준다."""
+        if self._automation_is_running():
+            messagebox.showwarning('실행 중입니다', '자동 선택이 끝난 뒤에 결과를 볼 수 있습니다.')
+            return None
+        if self.names_list and self._messenger_dialogs():
+            return self._compare_with_messenger()
+        return self._show_last_result()
+
     def _show_last_result(self):
-        """[결과 다시 보기]: 마지막 자동 선택에서 확인이 필요한 사람을 다시 연다."""
+        """마지막 자동 선택에서 확인이 필요한 사람을 다시 연다 ([결과 보기] 에서 소통메신저 창이 없을 때)."""
         run_items = getattr(self, '_last_run_items', None)
         if not run_items:
-            messagebox.showinfo('결과 다시 보기', '아직 자동 선택을 돌리지 않았습니다.')
+            messagebox.showinfo('결과 보기', '아직 자동 선택을 돌리지 않았습니다.')
             return []
         missed = self._show_no_result_list(run_items, again=True)
         if not missed:
             done = sum(1 for item in run_items if item.get('added'))
-            messagebox.showinfo('결과 다시 보기',
+            messagebox.showinfo('결과 보기',
                                 f'마지막 자동 선택 {len(run_items)}명 가운데 확인이 필요한 사람이 없습니다.\n'
                                 f'담긴 것을 확인한 사람: {done}명')
         return missed
@@ -5604,7 +5609,7 @@ class App:
         messagebox.showinfo(
             '확인이 필요한 사람',
             f'{head} 확인이 필요한 사람이 {len(missed)}명입니다. '
-            f'[결과 다시 보기]로 언제든 다시 볼 수 있습니다.\n\n'
+            f'[결과 보기]로 언제든 다시 볼 수 있습니다.\n\n'
             + '\n\n'.join(parts) +
             '\n\n검색 결과가 없던 분은 소통메신저에서 직접 찾아 담거나, [명단 입력]에서 소속과 이름을 고친 뒤 '
             '[실패 항목만 다시 실행]을 누르세요. 담겼는지 확인 못 한 분은 [선택된 사용자]에서 확인해 주세요.')

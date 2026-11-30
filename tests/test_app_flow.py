@@ -1694,9 +1694,31 @@ class AppFlowTest(unittest.TestCase):
         self.assertIsNone(self._observe(['권순범 [영양교사]'], 3))
 
     def test_tab_has_no_result_list_button(self):
-        """[결과 대조 · 빠진 명단] 버튼은 뺐다. 소통메신저와 비교가 그 일을 한다."""
+        """[결과 대조 · 빠진 명단] 버튼은 뺐다. [결과 보기] 가 그 일을 한다."""
         self.assertFalse(hasattr(self.app, 'failed_list_btn'))
         self.assertTrue(hasattr(self.app, 'compare_btn'))
+
+    def test_one_result_button_replaces_compare_and_show_again(self):
+        """[소통메신저와 비교] 와 [결과 다시 보기] 는 [결과 보기] 하나로 합쳤다."""
+        self.assertFalse(hasattr(self.app, 'result_btn'))
+        self.app.names_list = [{'name': '갑'}]
+        try:
+            # 소통메신저 창이 열려 있으면 다시 읽어 맞춰 본다
+            with patch.object(self.app, '_messenger_dialogs', return_value=[10]), \
+                    patch.object(self.app, '_compare_with_messenger', return_value='cmp') as cmp, \
+                    patch.object(self.app, '_show_last_result') as last:
+                self.assertEqual(self.app._show_results(), 'cmp')
+            cmp.assert_called_once()
+            last.assert_not_called()
+            # 닫혀 있으면 마지막 자동 선택의 결과를 보여 준다
+            with patch.object(self.app, '_messenger_dialogs', return_value=[]), \
+                    patch.object(self.app, '_compare_with_messenger') as cmp, \
+                    patch.object(self.app, '_show_last_result', return_value=['갑']) as last:
+                self.assertEqual(self.app._show_results(), ['갑'])
+            cmp.assert_not_called()
+            last.assert_called_once()
+        finally:
+            self.app.names_list = []
 
     def test_compare_window_adds_only_the_missing(self):
         import reconcile
