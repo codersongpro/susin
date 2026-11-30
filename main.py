@@ -457,9 +457,9 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   검색 결과가 뜨면 결과 첫 줄을 자동으로 골라 받는 사람에 넣습니다.
   결과가 한 명으로 읽히면 이름과 소속까지 맞춰 본 뒤 고릅니다.
   같은 이름이 여럿이면 직접 고를 수 있게 기다립니다.
-  검색 결과가 없거나 담겼는지 확인하지 못하면 확인 창을 띄웁니다. [확인하고 계속]을 누르면
-  다음 사람부터 자동으로 이어 갑니다. [끝까지 진행 후 알림]을 켜면 묻지 않고 끝까지 간 뒤
-  확인이 필요한 사람을 한꺼번에 보여 줍니다.
+  검색 결과가 없거나 담겼는지 확인하지 못한 사람이 있어도 묻지 않고 끝까지 진행합니다.
+  끝나면 확인이 필요한 사람을 한꺼번에 보여 주고, [결과 다시 보기]로 언제든 다시 볼 수 있습니다.
+  그때그때 확인하고 싶으면 [검색 설정]의 [중간에 확인]을 켜세요.
   추가 버튼을 누른 뒤에는 같은 창의 [선택된 사용자] 목록에 들어갔는지 확인합니다.
 
   자동 선택이 끝나면 같은 창의 [선택된 사용자] 목록을 소통픽 명단과 비교합니다.
@@ -760,7 +760,8 @@ GUIDE_STEPS = {
          '소통메신저 [사용자 선택] 창에서 [전체조직] 탭을 먼저 열어 두세요.\n'
          '[자동 선택 시작]을 누르면 같은 창에서 한 명씩 검색하고 목록에 추가됐는지 확인합니다.\n'
          '같은 이름이 여럿이면 직접 고를 수 있게 기다립니다. '
-         '검색 결과가 없으면 확인을 받고 이어 가며, [끝까지 진행 후 알림]을 켜면 끝난 뒤 한꺼번에 알려 줍니다.'),
+         '검색 결과가 없는 사람이 있어도 끝까지 진행하고, 끝난 뒤 한꺼번에 알려 줍니다. '
+         '[결과 다시 보기]로 언제든 다시 볼 수 있습니다.'),
     ],
     TARGET_EDUFINE: [
         ('input', 'input_text', '기관 명단을 넣으세요',
@@ -2625,12 +2626,12 @@ class App:
             text='수동 확인 모드: 한 사람마다 [계속] 을 눌러야 넘어갑니다. 동명이인이 걱정될 때 켜세요.',
             font=ui.font(9), fg=COLORS['on_surface'], justify='left', anchor='w'
         ).grid(row=2, column=0, columnspan=4, sticky='w', pady=(6, 0))
-        self.defer_var = tk.BooleanVar(value=self.config.data.get('defer_checks', False))
+        self.confirm_var = tk.BooleanVar(value=self.config.data.get('confirm_each', False))
         tk.Checkbutton(
-            setting.body, variable=self.defer_var, bg=setting.fill, activebackground=setting.fill,
+            setting.body, variable=self.confirm_var, bg=setting.fill, activebackground=setting.fill,
             command=self._save_search_settings,
-            text='끝까지 진행 후 알림: 검색 결과가 없거나 담겼는지 확인 못 한 사람이 있어도 묻지 않고 '
-                 '끝까지 간 뒤 한꺼번에 알려 줍니다.',
+            text='중간에 확인: 검색 결과가 없거나 담겼는지 확인 못 한 사람이 나오면 그때그때 묻습니다. '
+                 '꺼 두면 끝까지 간 뒤 한꺼번에 알려 줍니다.',
             font=ui.font(9), fg=COLORS['on_surface'], justify='left', anchor='w'
         ).grid(row=3, column=0, columnspan=4, sticky='w', pady=(2, 0))
 
@@ -2663,6 +2664,13 @@ class App:
             command=self._retry_failed
         )
         self.retry_failed_btn.pack(side='left', padx=3)
+        self.result_btn = M3Button(
+            btn_frame,
+            text='결과 다시 보기',
+            variant='tonal',
+            command=self._show_last_result
+        )
+        self.result_btn.pack(side='left', padx=3)
         self.compare_btn = M3Button(
             btn_frame,
             text='소통메신저와 비교',
@@ -3756,7 +3764,7 @@ class App:
             return
         self.config.data['search_delay'] = min(5.0, max(0.3, delay))
         self.config.data['manual_confirm'] = bool(self.manual_var.get())
-        self.config.data['defer_checks'] = bool(self.defer_var.get())
+        self.config.data['confirm_each'] = bool(self.confirm_var.get())
         self.config.save()
         self._refresh_ready_status()
 
@@ -4944,8 +4952,9 @@ class App:
     def _worker(self, run_items):
         ok = fail = 0
         manual = self.config.data.get('manual_confirm', False)
-        # 끝까지 진행 후 알림: 확인 창 없이 넘어가고 끝난 뒤 _show_no_result_list 가 모아서 알린다
-        defer = self.config.data.get('defer_checks', False)
+        # 기본은 확인 창 없이 끝까지 가고 끝난 뒤 _show_no_result_list 가 모아서 알린다 (사용자 요청).
+        # [중간에 확인] 을 켰을 때만 그때그때 묻는다.
+        defer = not self.config.data.get('confirm_each', False)
         total = len(run_items)
         no_result_streak = 0
         halted = False
@@ -5535,6 +5544,9 @@ class App:
 
         head = f'{result_word}  ·  {reconcile.summary_line(tally, "명")}'
         self.status_var.set(head + ('  ← 빨간색 항목 확인' if tally.short else ''))
+        # [결과 다시 보기] 로 언제든 다시 열 수 있게 남긴다. 항목은 명단과 같은 것이라
+        # 나중에 다시 실행하거나 비교해서 바뀐 상태가 그대로 보인다.
+        self._last_run_items = run_items
         self._show_no_result_list(run_items)
         try:
             verify_after_halt = not self.stop_flag.is_set() and any(
@@ -5545,7 +5557,21 @@ class App:
             self._run_dialog_hwnd = None
             self._count_hwnd = None
 
-    def _show_no_result_list(self, run_items):
+    def _show_last_result(self):
+        """[결과 다시 보기]: 마지막 자동 선택에서 확인이 필요한 사람을 다시 연다."""
+        run_items = getattr(self, '_last_run_items', None)
+        if not run_items:
+            messagebox.showinfo('결과 다시 보기', '아직 자동 선택을 돌리지 않았습니다.')
+            return []
+        missed = self._show_no_result_list(run_items, again=True)
+        if not missed:
+            done = sum(1 for item in run_items if item.get('added'))
+            messagebox.showinfo('결과 다시 보기',
+                                f'마지막 자동 선택 {len(run_items)}명 가운데 확인이 필요한 사람이 없습니다.\n'
+                                f'담긴 것을 확인한 사람: {done}명')
+        return missed
+
+    def _show_no_result_list(self, run_items, again=False):
         """검색 결과가 없어 넘어간 사람을 끝난 뒤 모아 보여 주고 확인을 받는다.
 
         자동 선택 중에는 멈추지 않고 넘어가므로(사용자 요청), 빠진 사람을 여기서 반드시 알린다.
@@ -5553,6 +5579,7 @@ class App:
         groups = [
             ('검색 결과가 없어 담지 못한 사람', (FAIL_NO_USER, FAIL_SEARCH_STALE)),
             ('담겼는지 확인하지 못한 사람', (FAIL_ADD_UNCONFIRMED,)),
+            ('같은 이름이 여럿이라 건너뛴 사람', (FAIL_SAME_NAME_SKIPPED,)),
         ]
         missed, parts = [], []
         for title, reasons in groups:
@@ -5564,12 +5591,15 @@ class App:
             lines = '\n'.join(f'  · {reconcile.item_label(item)}' for item in shown)
             more = f'\n  외 {len(people) - len(shown)}명' if len(people) > len(shown) else ''
             parts.append(f'[{title}] {len(people)}명\n{lines}{more}')
-            self._log(f'{title} {len(people)}명 (명단에서 빨간색)\n')
+            if not again:
+                self._log(f'{title} {len(people)}명 (명단에서 빨간색)\n')
         if not missed:
             return []
+        head = ('마지막 자동 선택의 결과입니다.' if again else '자동 선택은 끝까지 진행했습니다.')
         messagebox.showinfo(
             '확인이 필요한 사람',
-            f'자동 선택은 끝까지 진행했습니다. 확인이 필요한 사람이 {len(missed)}명입니다.\n\n'
+            f'{head} 확인이 필요한 사람이 {len(missed)}명입니다. '
+            f'[결과 다시 보기]로 언제든 다시 볼 수 있습니다.\n\n'
             + '\n\n'.join(parts) +
             '\n\n검색 결과가 없던 분은 소통메신저에서 직접 찾아 담거나, [명단 입력]에서 소속과 이름을 고친 뒤 '
             '[실패 항목만 다시 실행]을 누르세요. 담겼는지 확인 못 한 분은 [선택된 사용자]에서 확인해 주세요.')

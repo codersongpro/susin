@@ -48,8 +48,9 @@ COORD_DEFAULTS = {
     'empty_pixel_rgb': None,
     'search_delay': 0.5,
     'manual_confirm': True,
-    # 켜면 검색 결과 없음, 추가 확인 못 함이 있어도 확인 창 없이 끝까지 가고 끝난 뒤 한꺼번에 알린다.
-    'defer_checks': False,
+    # 기본(꺼짐)은 검색 결과 없음, 추가 확인 못 함이 있어도 묻지 않고 끝까지 간 뒤 한꺼번에 알린다.
+    # 켜면 그때그때 확인 창을 띄우고 [확인하고 계속] 을 기다린다.
+    'confirm_each': False,
     # 좌표를 잡을 때의 화면 크기. 해상도나 배율이 바뀌면 알려 주기 위해 남긴다.
     'screen_w': None,
     'screen_h': None,

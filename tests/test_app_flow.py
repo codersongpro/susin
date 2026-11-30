@@ -1446,7 +1446,7 @@ class AppFlowTest(unittest.TestCase):
         def confirm(name, reason, body):
             asked.append(reason)
             self.app._resume()
-        with patch.dict(self.app.config.data, {'manual_confirm': False, 'defer_checks': defer}), \
+        with patch.dict(self.app.config.data, {'manual_confirm': False, 'confirm_each': not defer}), \
                 patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
                 patch.object(m.time, 'sleep'), \
                 patch.object(self.app, '_result_pixels', return_value=None), \
@@ -1531,7 +1531,7 @@ class AppFlowTest(unittest.TestCase):
             asked.append(reason)
             self.app.continue_event.set()
         try:
-            with patch.dict(self.app.config.data, {'manual_confirm': False, 'defer_checks': defer}), \
+            with patch.dict(self.app.config.data, {'manual_confirm': False, 'confirm_each': not defer}), \
                     patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
                     patch.object(m.time, 'sleep'), \
                     patch.object(m.time, 'monotonic', side_effect=itertools.count(0, 1.0)), \
@@ -1597,6 +1597,35 @@ class AppFlowTest(unittest.TestCase):
         with patch.object(self.app_module.messagebox, 'showinfo') as shown:
             self.assertEqual(self.app._show_no_result_list([items[1]]), [])
         shown.assert_not_called()
+
+    def test_running_to_the_end_is_the_default(self):
+        """기본은 묻지 않고 끝까지 간 뒤 알린다 (그때그때 묻는 것은 [중간에 확인] 을 켤 때만)."""
+        import app_config
+        self.assertIs(app_config.COORD_DEFAULTS['confirm_each'], False)
+
+    def test_last_result_can_be_shown_again_any_time(self):
+        from automation import FAIL_NO_USER
+        info = self.app_module.messagebox
+        self.app._last_run_items = None
+        with patch.object(info, 'showinfo') as shown:
+            self.assertEqual(self.app._show_last_result(), [])
+        self.assertIn('아직', shown.call_args.args[1])
+
+        items = [{'org': '가초', 'name': '갑', 'failure_reason': FAIL_NO_USER},
+                 {'org': '나초', 'name': '을', 'added': True}]
+        self.app._last_run_items = items
+        with patch.object(info, 'showinfo') as shown, patch.object(self.app, '_log') as logged:
+            self.assertEqual([i['name'] for i in self.app._show_last_result()], ['갑'])
+        self.assertIn('마지막 자동 선택', shown.call_args.args[1])
+        logged.assert_not_called()
+
+        # 나중에 다시 실행해서 담기면 다시 볼 때도 바뀐 상태가 보인다
+        items[0].pop('failure_reason')
+        items[0]['added'] = True
+        with patch.object(info, 'showinfo') as shown:
+            self.assertEqual(self.app._show_last_result(), [])
+        self.assertIn('확인이 필요한 사람이 없습니다', shown.call_args.args[1])
+        self.app._last_run_items = None
 
     def test_no_result_skipped_keeps_the_no_user_reason(self):
         from automation import FAIL_NO_USER
