@@ -1535,11 +1535,29 @@ class AppFlowTest(unittest.TestCase):
         self.assertFalse(clicked.call_args.kwargs['verify'])
         self.assertTrue(item.get('added'))
 
-    def test_no_result_asks_for_a_manual_pick(self):
+    def test_no_result_does_not_stop_and_moves_on(self):
+        """검색 결과가 없으면 묻지 않고 '사용자 없음' 으로 남긴 뒤 다음 사람으로 넘어간다."""
+        from automation import FAIL_NO_USER
         item, asked, clicked = self._run_with('empty', [])
-        self.assertEqual(asked, [0])
+        self.assertEqual(asked, [])
         clicked.assert_not_called()
-        self.assertEqual(item.get('failure_reason'), self.app_module.reconcile.NAME_ONLY)
+        self.assertEqual(item.get('failure_reason'), FAIL_NO_USER)
+        self.assertFalse(item.get('added'))
+
+    def test_people_with_no_result_are_listed_after_the_run(self):
+        from automation import FAIL_NO_USER, FAIL_SEARCH_STALE
+        items = [{'org': '가초', 'name': '갑', 'failure_reason': FAIL_NO_USER},
+                 {'org': '나초', 'name': '을', 'added': True},
+                 {'org': '다초', 'name': '병', 'failure_reason': FAIL_SEARCH_STALE}]
+        with patch.object(self.app_module.messagebox, 'showinfo') as shown, \
+                patch.object(self.app, '_log'):
+            missed = self.app._show_no_result_list(items)
+        self.assertEqual([i['name'] for i in missed], ['갑', '병'])
+        shown.assert_called_once()
+        self.assertIn('2명', shown.call_args.args[1])
+        with patch.object(self.app_module.messagebox, 'showinfo') as shown:
+            self.assertEqual(self.app._show_no_result_list([items[1]]), [])
+        shown.assert_not_called()
 
     def test_no_result_skipped_keeps_the_no_user_reason(self):
         from automation import FAIL_NO_USER

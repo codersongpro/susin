@@ -456,7 +456,8 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   소통픽은 소통메신저 [사용자 선택] 창에서 명단에 적힌 사람을 한 명씩 검색합니다.
   검색 결과가 뜨면 결과 첫 줄을 자동으로 골라 받는 사람에 넣습니다.
   결과가 한 명으로 읽히면 이름과 소속까지 맞춰 본 뒤 고릅니다.
-  검색 결과가 뜨지 않거나 같은 이름이 여럿이면 직접 고를 수 있게 기다립니다.
+  같은 이름이 여럿이면 직접 고를 수 있게 기다립니다.
+  검색 결과가 없으면 멈추지 않고 다음 사람으로 넘어가며, 끝난 뒤 그 사람들을 모아 보여 줍니다.
   추가 버튼을 누른 뒤에는 같은 창의 [선택된 사용자] 목록에 들어갔는지 확인합니다.
 
   자동 선택이 끝나면 같은 창의 [선택된 사용자] 목록을 소통픽 명단과 비교합니다.
@@ -756,7 +757,8 @@ GUIDE_STEPS = {
         ('auto', 'start_button', '자동 선택을 시작하세요',
          '소통메신저 [사용자 선택] 창에서 [전체조직] 탭을 먼저 열어 두세요.\n'
          '[자동 선택 시작]을 누르면 같은 창에서 한 명씩 검색하고 목록에 추가됐는지 확인합니다.\n'
-         '검색 결과가 뜨지 않거나 같은 이름이 여럿이면 직접 고를 수 있게 기다립니다.'),
+         '같은 이름이 여럿이면 직접 고를 수 있게 기다립니다. '
+         '검색 결과가 없는 사람은 넘어가고, 끝난 뒤 모아서 보여 줍니다.'),
     ],
     TARGET_EDUFINE: [
         ('input', 'input_text', '기관 명단을 넣으세요',
@@ -4925,8 +4927,16 @@ class App:
                     no_result_streak = 0
 
                 before_add = self._run_on_ui(self._read_add_observation)
+                if no_result is not None:
+                    # 검색 결과가 없으면 멈추지 않는다 (사용자 요청). 확인 필요로 남기고 다음 사람으로
+                    # 넘어가며, 끝난 뒤 모아서 보여 준다 (_done 의 _show_no_result_list).
+                    fail += 1
+                    self._mark_failed(idx, no_result, item)
+                    self._log(f'{no_result}, 끝난 뒤 확인해 주세요\n')
+                    self._update_progress(idx + 1, total)
+                    continue
                 many = None
-                if not manual and no_result is None:
+                if not manual:
                     many = self._run_on_ui(lambda: self._read_search_count(name, org))
                     # 소통메신저가 검색 결과를 늦게 그리면 화면 읽어 주기도 한 박자 늦다.
                     # 못 읽어도 결과가 떴으면 담으므로 오래 붙잡지 않는다 (한 사람이 느려진다).
@@ -4937,10 +4947,10 @@ class App:
                 if self.stop_flag.is_set():
                     self._mark_failed(idx, FAIL_MANUAL_STOP, item)
                     break
-                # 직접 고르는 때: 수동 확인 모드, 검색 결과가 안 뜸, 같은 이름이 여럿으로 읽힘.
+                # 직접 고르는 때: 수동 확인 모드, 같은 이름이 여럿으로 읽힘.
                 # 결과가 떴는데 수를 못 읽었을 때는 결과 첫 줄을 그대로 담는다 (사용자 요청).
                 same_name = many is not None and many >= 2
-                if manual or no_result or same_name:
+                if manual or same_name:
                     self.continue_event.clear()
                     if self.stop_flag.is_set():
                         self._mark_failed(idx, FAIL_MANUAL_STOP, item)
@@ -4948,16 +4958,14 @@ class App:
                     if manual:
                         self.root.after(0, lambda n=name: self._show_continue(n))
                     else:
-                        self._log('검색 결과가 뜨지 않아 직접 선택을 기다립니다. ' if no_result
-                                  else '같은 이름이 여럿이라 직접 선택을 기다립니다. ')
-                        shown = 0 if no_result else many
-                        self.root.after(0, lambda n=search_str, k=shown: self._ask_pick(n, k))
+                        self._log('같은 이름이 여럿이라 직접 선택을 기다립니다. ')
+                        self.root.after(0, lambda n=search_str, k=many: self._ask_pick(n, k))
                     self.continue_event.wait()
                     if self.stop_flag.is_set():
                         self._mark_failed(idx, FAIL_MANUAL_STOP, item)
                         break
                     if not manual and self.pick_choice == 'skip':
-                        result = 'no_result' if no_result else 'skipped'
+                        result = 'skipped'
                     else:
                         result = self._wait_for_added(name, before_add)
                         if result == 'ok':
@@ -4976,12 +4984,11 @@ class App:
                     fail += 1
                     reason = {'duplicate': FAIL_DUPLICATE, 'skipped': FAIL_SAME_NAME_SKIPPED,
                               'manual_observed': reconcile.NAME_ONLY, 'changed': FAIL_SEARCH_STALE,
-                              'no_result': no_result,
                               }.get(result, FAIL_ADD_UNCONFIRMED)
                     self._mark_failed(idx, reason, item)
                     self._log(f'{reason}\n')
                     # 저절로 눌렀는데 목록에 그 이름이 안 늘었으면 엉뚱한 줄을 눌렀을 수 있다. 멈춘다.
-                    if result == 'unconfirmed' and not (manual or no_result or same_name):
+                    if result == 'unconfirmed' and not (manual or same_name):
                         halted = True
                         self._update_progress(idx + 1, total)
                         break
@@ -5438,6 +5445,7 @@ class App:
 
         head = f'{result_word}  ·  {reconcile.summary_line(tally, "명")}'
         self.status_var.set(head + ('  ← 빨간색 항목 확인' if tally.short else ''))
+        self._show_no_result_list(run_items)
         try:
             verify_after_halt = not self.stop_flag.is_set() and any(
                 item.get('failure_reason') == FAIL_ADD_UNCONFIRMED for item in run_items)
@@ -5446,6 +5454,27 @@ class App:
         finally:
             self._run_dialog_hwnd = None
             self._count_hwnd = None
+
+    def _show_no_result_list(self, run_items):
+        """검색 결과가 없어 넘어간 사람을 끝난 뒤 모아 보여 주고 확인을 받는다.
+
+        자동 선택 중에는 멈추지 않고 넘어가므로(사용자 요청), 빠진 사람을 여기서 반드시 알린다.
+        """
+        missed = [item for item in run_items
+                  if item.get('failure_reason') in (FAIL_NO_USER, FAIL_SEARCH_STALE)]
+        if not missed:
+            return []
+        shown = missed[:20]
+        lines = '\n'.join(f'  · {reconcile.item_label(item)}' for item in shown)
+        more = f'\n  외 {len(missed) - len(shown)}명' if len(missed) > len(shown) else ''
+        self._log(f'검색 결과가 없어 넘어간 사람 {len(missed)}명 (명단에서 빨간색)\n')
+        messagebox.showinfo(
+            '검색 결과가 없던 사람',
+            f'검색 결과가 없어 담지 못하고 넘어간 사람이 {len(missed)}명입니다.\n\n'
+            f'{lines}{more}\n\n'
+            '소통메신저에서 직접 찾아 담거나, [명단 입력]에서 소속과 이름을 고친 뒤 '
+            '[실패 항목만 다시 실행]을 누르세요.')
+        return missed
 
     def _update_progress(self, idx: int, total: int):
         self.root.after(
