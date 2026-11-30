@@ -293,6 +293,13 @@ class StatusMessageTest(unittest.TestCase):
         self.assertEqual(reconcile.person_name_from_row('권성희 [교사] 해님반(208)'), '권성희')
         self.assertIsNone(reconcile.person_name_from_row('208 (3) [1]'))
 
+    def test_a_person_without_a_role_keeps_the_first_name(self):
+        """직위 없이 담기는 사람도 있다. 상태 메시지 속 괄호 앞 낱말을 이름으로 읽지 않는다."""
+        for row in ('김민혁 (내선 240) 연구, 과학/체육',
+                    '김민혁 담임 [전담]',
+                    '김민혁 6학년 [2반]'):
+            self.assertEqual(reconcile.person_name_from_row(row), '김민혁', row)
+
     def test_row_label_shortens_the_status_and_survives_a_missing_one(self):
         self.assertEqual(reconcile.person_row_label('권성희 [교사(유치원)]'), '권성희 [교사(유치원)]')
         label = reconcile.person_row_label('권성희 [교사(유치원)] 해님반(208)')

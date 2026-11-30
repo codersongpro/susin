@@ -233,6 +233,9 @@ def row_texts(nodes, container_id: int, row_type: int) -> list:
 # 이름 옆의 글은 사람이 정한 상태 메시지라 아무 모양이나 올 수 있다. 직위 괄호는 한글이나 영문으로 시작한다.
 PERSON_ROW = re.compile(r'[가-힣]{2,5}\s*\[[가-힣A-Za-z]')
 PERSON_ROW_START = re.compile(r'^[^가-힣]*[가-힣]{2,5}\s*\[[가-힣A-Za-z]')
+# 직위 없이 이름으로 시작하는 줄 ('김민혁 (내선 240) 연구'). 이것만으로는 사람 줄로 보지 않고,
+# 직위로 찾은 줄들의 옆 줄일 때만 쓴다 (_selected_row_nodes 의 with_siblings).
+NAME_ROW_START = re.compile(r'^[^가-힣]*[가-힣]{2,5}(?![가-힣])')
 
 
 def person_rows(nodes, container_id: int, row_type: int) -> int:
@@ -353,7 +356,35 @@ def _selected_row_nodes(nodes, split_x: int):
             rows[row['id']] = row
         return list(rows.values())
 
-    visible = rows_of(on_right)
+    def with_siblings(found, eligible):
+        """직위가 없는 사람 줄도 넣는다.
+
+        '김민혁 (내선 240) 연구' 처럼 직위 없이 담기는 사람이 있다. 그 줄은 '이름 [직위]' 로 찾을 수
+        없어서, 담겼는데도 못 보고 자동 선택이 멈췄다. 직위로 찾은 줄들과 같은 목록(같은 부모)에 있고
+        종류와 높이가 같으며 맨 앞이 한글 이름인 줄은 사람 줄로 본다. 제목 같은 다른 요소는 부모나
+        종류, 높이가 달라 들어오지 않는다.
+        """
+        parents = {n.get('parent') for n in found}
+        kinds = {n['type'] for n in found}
+        if len(parents) != 1 or len(kinds) != 1:
+            return found
+        parent_id, kind = next(iter(parents)), next(iter(kinds))
+        heights = [n['rect'][3] - n['rect'][1] for n in found if not _empty_rect(n)]
+        have = {n['id'] for n in found}
+        extra = []
+        for kid in children.get(parent_id, []):
+            if kid['id'] in have or kid['type'] != kind or not eligible(kid):
+                continue
+            if not NAME_ROW_START.search(texts.get(kid['id'], '')):
+                continue
+            if heights and not _empty_rect(kid):
+                height = kid['rect'][3] - kid['rect'][1]
+                if not min(heights) * .7 <= height <= max(heights) * 1.3:
+                    continue
+            extra.append(kid)
+        return found + extra
+
+    visible = with_siblings(rows_of(on_right), on_right)
     if not visible:
         return [], texts, 0
     visible = sorted(visible, key=lambda n: (n['rect'][1], n['rect'][0]))
@@ -368,7 +399,8 @@ def _selected_row_nodes(nodes, split_x: int):
         cur = stack.pop()
         inside.add(cur)
         stack.extend(kid['id'] for kid in children.get(cur, []))
-    every = rows_of(lambda n: n['id'] in inside and (on_right(n) or _empty_rect(n) or n.get('offscreen')))
+    in_box = lambda n: n['id'] in inside and (on_right(n) or _empty_rect(n) or n.get('offscreen'))  # noqa: E731
+    every = with_siblings(rows_of(in_box), in_box)
     if len(every) <= len(visible):
         return visible, texts, len(visible)
     # 화면 밖 줄은 자리로 줄을 세울 수 없으므로 화면 읽어 주기가 내준 차례(문서 차례)를 따른다

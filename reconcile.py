@@ -192,6 +192,7 @@ _NAME_ROLE_AT_START = re.compile(r'^\s*([가-힣]{2,5})\s*\[[가-힣A-Za-z]')
 _NAME_ROLE_ANYWHERE = re.compile(r'([가-힣]{2,5})\s*\[[가-힣A-Za-z]')
 _NAME_AT_START = re.compile(r'^\s*([가-힣]{2,5})(?![가-힣])')
 _HANGUL_WORD = re.compile(r'[가-힣]{2,5}')
+_PHOTO_WORDS = {'프로필', '사진', '이미지', '프로필사진'}
 
 
 def person_name_from_row(text: str):
@@ -202,10 +203,17 @@ def person_name_from_row(text: str):
     맨 앞 한글 낱말을 이름으로 본다. 상태 메시지에서는 이름을 뽑지 않는다.
     """
     text = text or ''
-    for pattern in (_NAME_ROLE_AT_START, _NAME_ROLE_ANYWHERE, _NAME_AT_START):
-        found = pattern.search(text)
-        if found:
-            return found.group(1)
+    found = _NAME_ROLE_AT_START.search(text)
+    if found:
+        return found.group(1)
+    # 앞에 사진 설명만 붙은 '프로필 권성희 [교사]' 는 뒤의 '이름 [직위]' 를 본다.
+    # 직위 없는 '김민혁 담임 [전담]' 에서 상태 메시지의 '담임' 을 이름으로 읽으면 안 된다.
+    found = _NAME_ROLE_ANYWHERE.search(text)
+    if found and set(_HANGUL_WORD.findall(text[:found.start()])) <= _PHOTO_WORDS:
+        return found.group(1)
+    found = _NAME_AT_START.search(text)
+    if found:
+        return found.group(1)
     found = _HANGUL_WORD.search(text)
     return found.group(0) if found else None
 

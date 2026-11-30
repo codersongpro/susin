@@ -437,6 +437,36 @@ class RowsBelowTheFoldTest(unittest.TestCase):
         self.assertEqual((len(rows), visible), (4, 4))
 
 
+class PersonWithoutRoleTest(unittest.TestCase):
+    """2026-11-30 실제 증상. 직위 없이 담긴 '김민혁' 줄을 못 읽어, 5명째에서 자동 선택이 멈췄다."""
+
+    def _nodes(self, role_less, total=5, visible=5):
+        nodes, names = hidden_rows_nodes(total=total, visible=visible)
+        for node in nodes:
+            if node['name'] == f'{names[role_less]} [교사(초등)]':
+                node['name'] = names[role_less]
+        return nodes, names
+
+    def test_role_less_row_next_to_role_rows_is_a_person(self):
+        from automation import selected_person_rows
+        from reconcile import person_name_from_row
+        nodes, names = self._nodes(role_less=4)
+        rows = selected_person_rows(nodes, 1284)
+        self.assertEqual([person_name_from_row(r) for r in rows], names)
+
+    def test_role_less_row_below_the_fold_is_counted_too(self):
+        from automation import selected_rows_seen
+        nodes, names = self._nodes(role_less=9, total=12, visible=6)
+        rows, _visible = selected_rows_seen(nodes, 1284)
+        self.assertEqual(len(rows), 12)
+
+    def test_headings_still_do_not_come_in(self):
+        from automation import selected_person_rows
+        nodes, _names = self._nodes(role_less=2)
+        rows = selected_person_rows(nodes, 1284)
+        self.assertFalse(any('그룹단위' in r or '조직김' in r for r in rows))
+
+
 class SearchRowTest(unittest.TestCase):
     def test_search_row_must_match_name_and_requested_school(self):
         from automation import search_row_matches
