@@ -790,8 +790,9 @@ class AppFlowTest(unittest.TestCase):
         from app_config import TARGET_MESSENGER
         self.app._choose_target(TARGET_MESSENGER)
         data = self.app.config.data
-        saved = (data.get('search_delay'), data.get('manual_confirm'))
+        saved = (data.get('search_delay'), data.get('manual_confirm'), data.get('search_delay_chosen'))
         try:
+            data['search_delay_chosen'] = False
             self.app.delay_var.set(1.26)
             self.app.manual_var.set(True)
             with patch.object(self.app.config, 'save') as saved_call:
@@ -799,13 +800,14 @@ class AppFlowTest(unittest.TestCase):
             saved_call.assert_called()
             self.assertEqual(data['search_delay'], 1.3)
             self.assertTrue(data['manual_confirm'])
+            self.assertTrue(data['search_delay_chosen'], '직접 바꾼 값은 기본값이 바뀌어도 지켜야 합니다')
             # 범위를 벗어난 값은 0.3~5.0 으로 맞춘다
             self.app.delay_var.set(0.05)
             with patch.object(self.app.config, 'save'):
                 self.app._save_search_settings()
             self.assertEqual(data['search_delay'], 0.3)
         finally:
-            data['search_delay'], data['manual_confirm'] = saved
+            data['search_delay'], data['manual_confirm'], data['search_delay_chosen'] = saved
 
     def test_calibration_next_does_nothing_until_everything_is_set(self):
         from app_config import TARGET_MESSENGER

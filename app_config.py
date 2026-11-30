@@ -34,6 +34,9 @@ TARGET_SYSTEMS = {
 }
 
 CHUNGBUK_OFFICE_CODE = 'M100000001'
+# 소통픽 [검색 후 대기 시간] 기본값 (초). 0.3 은 설정 칸이 받는 가장 작은 값이기도 하다.
+SEARCH_DELAY_DEFAULT = 0.3
+OLD_SEARCH_DELAY_DEFAULT = 0.5
 MAX_ORG_EXTRACT_HISTORY = 30
 
 TARGET_SUMMARIES = {
@@ -46,7 +49,9 @@ COORD_DEFAULTS = {
     'result_first_x': None, 'result_first_y': None,
     'add_button_x':   None, 'add_button_y':   None,
     'empty_pixel_rgb': None,
-    'search_delay': 0.5,
+    'search_delay': SEARCH_DELAY_DEFAULT,
+    # 사람이 [검색 후 대기 시간] 을 직접 바꿨는지. 안 바꿨으면 예전 기본(0.5초)을 새 기본으로 옮긴다.
+    'search_delay_chosen': False,
     'manual_confirm': True,
     # 기본(꺼짐)은 검색 결과 없음, 추가 확인 못 함이 있어도 묻지 않고 끝까지 간 뒤 한꺼번에 알린다.
     # 켜면 그때그때 확인 창을 띄우고 [확인하고 계속] 을 기다린다.
@@ -107,6 +112,11 @@ class Config:
         if not isinstance(source, dict):
             source = raw
         self.data.update({k: v for k, v in source.items() if k in COORD_DEFAULTS})
+        # 예전 기본값(0.5초)이 그대로 저장돼 있고 사람이 바꾼 적이 없으면 새 기본값으로 옮긴다.
+        # 직접 고른 값은 건드리지 않는다.
+        if (not self.data.get('search_delay_chosen')
+                and self.data.get('search_delay') == OLD_SEARCH_DELAY_DEFAULT):
+            self.data['search_delay'] = SEARCH_DELAY_DEFAULT
 
         if isinstance(raw.get('edufine'), dict):
             self.edufine.update(

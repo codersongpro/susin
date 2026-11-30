@@ -28,6 +28,7 @@ from app_config import (
     APP_DATA_DIR,
     Config,
     MAX_ORG_EXTRACT_HISTORY,
+    SEARCH_DELAY_DEFAULT,
     TARGET_EDUFINE,
     TARGET_LABELS,
     TARGET_MESSENGER,
@@ -559,7 +560,7 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   [ 검색 설정 ]  (바꾸면 바로 저장됩니다)
-    · 검색 후 대기 시간의 기본값은 0.5초입니다. 검색 결과가 늦게 뜨면 조금 늘려 보세요.
+    · 검색 후 대기 시간의 기본값은 0.3초입니다. 검색 결과가 늦게 뜨면 조금 늘려 보세요.
     · 모든 사람을 직접 고르고 싶으면 [수동 확인 모드]를 켜세요.
       소통메신저에서 맞는 사람을 직접 담고 [계속]을 누르면 다음 사람으로 넘어갑니다.
 
@@ -2608,7 +2609,7 @@ class App:
             row=0, column=0, columnspan=4, sticky='w', pady=(0, 4))
         tk.Label(setting.body, text='검색 후 대기 시간(초)', bg=setting.fill,
                  font=ui.font(10), fg=COLORS['on_surface']).grid(row=1, column=0, sticky='w')
-        self.delay_var = tk.DoubleVar(value=self.config.data.get('search_delay', 0.5))
+        self.delay_var = tk.DoubleVar(value=self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT))
         delay_box = ttk.Spinbox(setting.body, from_=0.3, to=5.0, increment=0.1,
                                 textvariable=self.delay_var, width=6, font=ui.font(10),
                                 command=self._save_search_settings)
@@ -2783,7 +2784,7 @@ class App:
         else:
             positions = '완료' if self.config.is_calibrated() else '미설정'
             manual = '켜짐' if self.config.data.get('manual_confirm', False) else '꺼짐'
-            delay = self.config.data.get('search_delay', 0.5)
+            delay = self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT)
             label.config(
                 text=f'{where}  |  명단 {count}명  ·  위치 {positions}  ·  '
                      f'수동 확인 {manual}  ·  대기 {delay}초'
@@ -3762,7 +3763,11 @@ class App:
             delay = round(float(self.delay_var.get()), 1)
         except (tk.TclError, ValueError):
             return
-        self.config.data['search_delay'] = min(5.0, max(0.3, delay))
+        delay = min(5.0, max(0.3, delay))
+        if delay != self.config.data.get('search_delay'):
+            # 직접 바꾼 값은 다음에 기본값이 바뀌어도 그대로 둔다 (app_config._load)
+            self.config.data['search_delay_chosen'] = True
+        self.config.data['search_delay'] = delay
         self.config.data['manual_confirm'] = bool(self.manual_var.get())
         self.config.data['confirm_each'] = bool(self.confirm_var.get())
         self.config.save()
@@ -4976,7 +4981,7 @@ class App:
                 before_pixels = before[0] if before else None
 
                 self._do_search(search_str)
-                time.sleep(self.config.data.get('search_delay', 0.5))
+                time.sleep(self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT))
 
                 found = self._wait_for_result(before_pixels)
                 if found == 'stopped':
@@ -5116,7 +5121,7 @@ class App:
         y = self.config.data['search_field_y']
         if x is None or y is None:
             raise RuntimeError('좌표 오류: 검색 입력창 위치 미설정')
-        delay = self.config.data.get('search_delay', 0.5) * 0.3
+        delay = self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT) * 0.3
         self._check_click_target((x, y))
         pyautogui.click(x, y)
         time.sleep(delay)
@@ -5481,7 +5486,7 @@ class App:
             stale   결과가 있지만 검색 전과 그대로다 (검색이 먹지 않았다)
             stopped 사용자가 중지했다
         """
-        delay = self.config.data.get('search_delay', 0.5) or 0.5
+        delay = self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT) or SEARCH_DELAY_DEFAULT
         deadline = time.monotonic() + max(RESULT_WAIT_MIN, delay * 3)
         state = 'empty'
         while True:

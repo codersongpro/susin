@@ -38,6 +38,21 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg.data['search_field_x'], 10)
         self.assertEqual(cfg.data['search_delay'], 1.2)
 
+    def test_search_delay_defaults_to_point_three(self):
+        cfg, _ = self._config_with(None)
+        self.assertEqual(cfg.data['search_delay'], 0.3)
+
+    def test_old_untouched_default_moves_to_the_new_default(self):
+        """예전 판은 0.5초를 그대로 저장해 두었다. 바꾼 적이 없으면 0.3초로 옮긴다."""
+        cfg, _ = self._config_with({'search_delay': 0.5})
+        self.assertEqual(cfg.data['search_delay'], 0.3)
+
+    def test_a_delay_the_person_chose_is_kept(self):
+        cfg, _ = self._config_with({'search_delay': 0.5, 'search_delay_chosen': True})
+        self.assertEqual(cfg.data['search_delay'], 0.5)
+        cfg, _ = self._config_with({'search_delay': 0.8})
+        self.assertEqual(cfg.data['search_delay'], 0.8)
+
     def test_profile_shaped_config_is_read(self):
         # 2.0.0/2.0.1 은 출구별 프로필로 저장했다. 메신저 좌표를 이어받는다.
         cfg, _ = self._config_with({
