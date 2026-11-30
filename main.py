@@ -467,8 +467,8 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   이름만 같은 사람은 [이름 일치, 본인 확인 필요]에 표시합니다.
   전체 목록을 읽지 못하면 판정할 수 없는 항목은 [목록 읽기 미완료, 확인 보류]에 표시합니다.
   목록을 다 읽어서 누락이 확인된 사람만 [누락된 N명 소통메신저에 추가]로 다시 담을 수 있습니다.
-  [자동 선택] 탭의 [결과 보기]를 누르면 다시 비교할 수 있습니다.
-  소통메신저 창을 닫은 뒤에 누르면 마지막 자동 선택에서 확인이 필요한 사람을 보여 줍니다.
+  [자동 선택] 탭의 [소통메신저와 비교]를 누르면 다시 비교할 수 있습니다.
+  [결과 보기]를 누르면 마지막 자동 선택에서 누가 담기고 누가 빠졌는지 사유별로 볼 수 있습니다.
 
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -964,7 +964,7 @@ class MessengerCompareReport(tk.Toplevel):
         self.result = result
         self.on_add = on_add
         self.addable = list(result.missing) if result.complete else []
-        self.title('결과 보기 (소통메신저와 맞춰 보기)')
+        self.title('소통메신저와 비교')
         self.geometry(f'{ui.px(600)}x{ui.px(660)}')
         pending = len(result.pending) + len(result.no_name)
         ok = result.complete and len(result.inside) == total
@@ -1020,6 +1020,42 @@ class MessengerCompareReport(tk.Toplevel):
         self.destroy()
         if self.on_add and self.addable:
             self.on_add(self.addable)
+
+
+class RunResultWindow(tk.Toplevel):
+    """[결과 보기]: 마지막 자동 선택에서 누가 담기고 누가 빠졌는지 보여 주는 창."""
+
+    def __init__(self, parent, text):
+        super().__init__(parent)
+        self.title('결과 보기')
+        self.geometry(f'{ui.px(560)}x{ui.px(620)}')
+        bg = PANEL_BG
+        self.configure(bg=bg)
+        self.result_text = text
+        tk.Label(self, text='마지막 자동 선택 결과', bg=COLORS['primary_container'],
+                 fg=COLORS['on_primary_container'], font=ui.font(12, 'bold'),
+                 pady=ui.px(10)).pack(fill='x')
+        tk.Label(
+            self,
+            text=('담기지 않은 사람은 사유별로 묶었습니다. 소통메신저 목록과 다시 맞춰 보려면 '
+                  '[소통메신저와 비교]를 누르세요.'),
+            bg=bg, fg=COLORS['on_surface_variant'], font=ui.font(9),
+            wraplength=ui.px(520), justify='left'
+        ).pack(anchor='w', padx=12, pady=(10, 0))
+        box, self.text = ui.text_field(self, height=16, wrap='word')
+        box.pack(fill='both', expand=True, padx=12, pady=8)
+        self.text.insert('1.0', text)
+        self.text.config(state='disabled')
+        row = tk.Frame(self, bg=bg)
+        row.pack(fill='x', padx=12, pady=(0, 10))
+        M3Button(row, text='복사', command=self._copy, variant='tonal').pack(side='left', padx=4)
+        M3Button(row, text='닫기', command=self.destroy, variant='text').pack(side='right', padx=4)
+        self.status = tk.Label(self, text='', bg=bg, fg=COLORS['ok'], font=ui.font(9))
+        self.status.pack(pady=(0, 8))
+
+    def _copy(self):
+        if copy_text(self, self.result_text):
+            self.status.config(text='결과를 복사했습니다')
 
 
 class ClipboardWalker(tk.Toplevel):
@@ -2666,12 +2702,19 @@ class App:
             command=self._retry_failed
         )
         self.retry_failed_btn.pack(side='left', padx=3)
-        # [결과 보기] 하나로 합쳤다 (사용자 요청). 예전 [소통메신저와 비교] 와 [결과 다시 보기].
-        self.compare_btn = M3Button(
+        # [결과 보기]: 마지막 자동 선택에서 누가 담기고 누가 빠졌는지 (사용자 요청)
+        self.result_btn = M3Button(
             btn_frame,
             text='결과 보기',
+            variant='tonal',
+            command=self._show_last_result
+        )
+        self.result_btn.pack(side='left', padx=3)
+        self.compare_btn = M3Button(
+            btn_frame,
+            text='소통메신저와 비교',
             variant='outlined',
-            command=self._show_results
+            command=self._compare_with_messenger
         )
         self.compare_btn.pack(side='left', padx=3)
         M3Button(
@@ -4487,7 +4530,7 @@ class App:
         window = inside[0]
         bound = expected_window or getattr(self, '_run_dialog_hwnd', None)
         changed = ('비교할 [사용자 선택] 창이 바뀌었습니다. 쓰지 않는 창을 닫고 '
-                   '[결과 보기] 를 다시 눌러 주세요.')
+                   '[소통메신저와 비교] 를 다시 눌러 주세요.')
         if bound is not None and window != bound:
             return None, changed
         uia, why = self._uia()
@@ -4555,7 +4598,7 @@ class App:
             # 긴급 중지로 마우스가 화면 모서리에 있다. 움직이면 안전장치에 걸리고,
             # 사용자도 멈추려던 참이므로 마우스를 건드리지 않는다.
             return first, ('마우스가 화면 모서리에 있어 스크롤하지 않았습니다. '
-                           '[결과 보기] 를 다시 누르면 아래쪽까지 읽습니다')
+                           '[소통메신저와 비교] 를 다시 누르면 아래쪽까지 읽습니다')
         if home is None or not over_selected_window():
             return first, '선택된 목록이 가려져 있어 화면 읽기에서 찾은 줄만 사용했습니다.'
         collected = list(first)
@@ -4626,7 +4669,7 @@ class App:
             if quiet:
                 self.status_var.set(
                     previous_status
-                    + '  ·  소통메신저 명단은 읽지 못했습니다 ([결과 보기] 로 다시 시도)')
+                    + '  ·  소통메신저 명단은 읽지 못했습니다 ([소통메신저와 비교] 로 다시 시도)')
                 return None
             self.status_var.set('소통메신저 명단을 읽지 못했습니다')
             if self._offer_comtypes_install(why, self._compare_with_messenger):
@@ -4661,7 +4704,7 @@ class App:
         snapshot, why = self._read_messenger_selected(expected_window=window) if window else (None, '')
         if snapshot is None:
             self._mark_compare_result(reconcile.MessengerCompare(pending=candidates))
-            messagebox.showwarning('목록 다시 읽기 필요', why or '[결과 보기] 를 다시 눌러 주세요.')
+            messagebox.showwarning('목록 다시 읽기 필요', why or '[소통메신저와 비교] 를 다시 눌러 주세요.')
             return
         current = reconcile.compare_with_messenger(candidates, snapshot)
         self._mark_compare_result(current)
@@ -5557,29 +5600,21 @@ class App:
             self._run_dialog_hwnd = None
             self._count_hwnd = None
 
-    def _show_results(self):
-        """[결과 보기]. 소통메신저 [사용자 선택] 창이 열려 있으면 목록을 다시 읽어 맞춰 보고,
-        닫혀 있으면 마지막 자동 선택에서 확인이 필요한 사람을 보여 준다."""
+    def _show_last_result(self):
+        """[결과 보기]: 마지막 자동 선택에서 누가 담기고 누가 빠졌는지 사유별로 보여 준다.
+
+        명단 항목을 그대로 가리키므로, 나중에 다시 실행하거나 비교해서 바뀐 상태가 보인다.
+        """
         if self._automation_is_running():
             messagebox.showwarning('실행 중입니다', '자동 선택이 끝난 뒤에 결과를 볼 수 있습니다.')
             return None
-        if self.names_list and self._messenger_dialogs():
-            return self._compare_with_messenger()
-        return self._show_last_result()
-
-    def _show_last_result(self):
-        """마지막 자동 선택에서 확인이 필요한 사람을 다시 연다 ([결과 보기] 에서 소통메신저 창이 없을 때)."""
         run_items = getattr(self, '_last_run_items', None)
         if not run_items:
             messagebox.showinfo('결과 보기', '아직 자동 선택을 돌리지 않았습니다.')
-            return []
-        missed = self._show_no_result_list(run_items, again=True)
-        if not missed:
-            done = sum(1 for item in run_items if item.get('added'))
-            messagebox.showinfo('결과 보기',
-                                f'마지막 자동 선택 {len(run_items)}명 가운데 확인이 필요한 사람이 없습니다.\n'
-                                f'담긴 것을 확인한 사람: {done}명')
-        return missed
+            return None
+        text = reconcile.run_result_text(run_items)
+        RunResultWindow(self.root, text)
+        return text
 
     def _show_no_result_list(self, run_items, again=False):
         """검색 결과가 없어 넘어간 사람을 끝난 뒤 모아 보여 주고 확인을 받는다.

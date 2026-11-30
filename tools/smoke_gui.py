@@ -199,6 +199,14 @@ def main():
     window.destroy()
     print('소통메신저 비교 창 ok')
 
+    # [결과 보기] 창: 누가 담기고 누가 빠졌는지
+    text = reconcile.run_result_text([{'org': '가초', 'name': '갑돌', 'added': True},
+                                      {'org': '나초', 'name': '을순', 'failure_reason': '사용자 없음'}])
+    window = app_module.RunResultWindow(root, text)
+    assert '[담김] 1명' in text and '[사용자 없음] 1명' in text, text
+    window.destroy()
+    print('결과 보기 창 ok')
+
     # 동명이인 고르기 창
     app._ask_pick('김충북', 2)
     assert app.pick_window.winfo_exists()

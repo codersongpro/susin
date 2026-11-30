@@ -85,6 +85,29 @@ def messenger_tally(items, stopped: bool = False) -> Tally:
     return tally
 
 
+def run_result_text(items) -> str:
+    """소통픽 [결과 보기] 의 글. 누가 담기고 누가 빠졌는지, 빠진 사람은 사유별로 묶는다."""
+    tally = messenger_tally(items)
+    lines = [f'모두 {tally.total}명  ·  담김 {len(tally.placed)}명  ·  원래 있던 {len(tally.already)}명  ·  '
+             f'담기지 않았거나 확인 필요 {len(tally.missing)}명', '']
+    if tally.placed:
+        lines.append(f'[담김] {len(tally.placed)}명')
+        lines.extend(f'  {item_label(item)}' for item in tally.placed)
+        lines.append('')
+    if tally.already:
+        lines.append(f'[원래 있던] {len(tally.already)}명')
+        lines.extend(f'  {item_label(item)}' for item in tally.already)
+        lines.append('')
+    by_reason = {}
+    for item, reason in tally.missing:
+        by_reason.setdefault(reason, []).append(item)
+    for reason, people in by_reason.items():
+        lines.append(f'[{reason}] {len(people)}명')
+        lines.extend(f'  {item_label(item)}' for item in people)
+        lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'
+
+
 # ── 수신픽 ─────────────────────────────────────
 
 def edufine_tally(items, codes: dict, written_codes) -> Tally:
