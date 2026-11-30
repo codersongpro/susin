@@ -1436,26 +1436,45 @@ class AppFlowTest(unittest.TestCase):
         self.assertEqual(item.get('failure_reason'), FAIL_ADD_UNCONFIRMED)
         self.assertFalse(item.get('added'))
 
-    def test_unconfirmed_click_stops_without_attempting_the_next_person(self):
-        from automation import FAIL_ADD_UNCONFIRMED
+    def _run_unconfirmed(self, defer):
         m = self.app_module
         items = [{'name': '김충북'}, {'name': '이충북'}]
         self.app.names_list = items
         self.app.stop_flag.clear()
-        with patch.dict(self.app.config.data, {'manual_confirm': False}), \
+        asked = []
+
+        def confirm(name, reason, body):
+            asked.append(reason)
+            self.app._resume()
+        with patch.dict(self.app.config.data, {'manual_confirm': False, 'defer_checks': defer}), \
                 patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
                 patch.object(m.time, 'sleep'), \
                 patch.object(self.app, '_result_pixels', return_value=None), \
                 patch.object(self.app, '_do_search') as search, \
                 patch.object(self.app, '_wait_for_result', return_value='new'), \
                 patch.object(self.app, '_run_on_ui', return_value=1), \
+                patch.object(self.app, '_ask_confirm', side_effect=confirm), \
                 patch.object(self.app, '_do_select', return_value='unconfirmed'), \
+                patch.object(self.app, '_show_no_result_list'), \
                 patch.object(self.app, '_compare_with_messenger'):
             self.app._worker(tuple(items))
-        search.assert_called_once_with('김충북')
-        self.assertEqual(items[0].get('failure_reason'), FAIL_ADD_UNCONFIRMED)
-        self.assertEqual(items[1].get('failure_reason'), m.reconcile.NOT_TRIED)
+        return items, asked, search
+
+    def test_unconfirmed_click_asks_then_goes_on_to_the_next_person(self):
+        """담겼는지 확인 못 하면 자동 선택을 끝내지 않고 확인을 받은 뒤 다음 사람으로 간다."""
+        from automation import FAIL_ADD_UNCONFIRMED
+        items, asked, search = self._run_unconfirmed(defer=False)
+        self.assertEqual([c.args[0] for c in search.call_args_list], ['김충북', '이충북'])
+        self.assertEqual(asked, ['담겼는지 확인하지 못했습니다'] * 2)
+        self.assertTrue(all(i.get('failure_reason') == FAIL_ADD_UNCONFIRMED for i in items))
         self.assertFalse(any(item.get('added') for item in items))
+
+    def test_defer_option_runs_to_the_end_without_asking(self):
+        from automation import FAIL_ADD_UNCONFIRMED
+        items, asked, search = self._run_unconfirmed(defer=True)
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(asked, [])
+        self.assertTrue(all(i.get('failure_reason') == FAIL_ADD_UNCONFIRMED for i in items))
 
     def test_search_count_is_read_with_ui_automation(self):
         gui, _sent = self._fake_messenger(list_class='Chrome_RenderWidgetHostHWND')
@@ -1494,7 +1513,7 @@ class AppFlowTest(unittest.TestCase):
             self.app.config.data.update(saved)
         whole.assert_not_called()
 
-    def _run_with(self, found, counts, *, choice='continue', added='ok', select='ok'):
+    def _run_with(self, found, counts, *, choice='continue', added='ok', select='ok', defer=False):
         """한 사람을 돌린다. found 는 검색 결과가 떴는지, counts 는 결과 수를 읽은 값들."""
         m = self.app_module
         item = {'org': '죽리초등학교', 'name': '김민혁'}
@@ -1507,8 +1526,12 @@ class AppFlowTest(unittest.TestCase):
             asked.append(count)
             self.app.pick_choice = choice
             self.app.continue_event.set()
+
+        def confirm(name, reason, body):   # 확인 창: [확인하고 계속] 을 누른 것처럼
+            asked.append(reason)
+            self.app.continue_event.set()
         try:
-            with patch.dict(self.app.config.data, {'manual_confirm': False}), \
+            with patch.dict(self.app.config.data, {'manual_confirm': False, 'defer_checks': defer}), \
                     patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
                     patch.object(m.time, 'sleep'), \
                     patch.object(m.time, 'monotonic', side_effect=itertools.count(0, 1.0)), \
@@ -1518,6 +1541,7 @@ class AppFlowTest(unittest.TestCase):
                     patch.object(self.app, '_run_on_ui', side_effect=lambda *_a, **_k: next(reads, None)), \
                     patch.object(self.app.stop_flag, 'wait', return_value=False), \
                     patch.object(self.app, '_ask_pick', side_effect=ask), \
+                    patch.object(self.app, '_ask_confirm', side_effect=confirm), \
                     patch.object(self.app, '_wait_for_added', return_value=added), \
                     patch.object(self.app, '_do_select', return_value=select) as clicked, \
                     patch.object(self.app, '_log'), \
@@ -1535,14 +1559,29 @@ class AppFlowTest(unittest.TestCase):
         self.assertFalse(clicked.call_args.kwargs['verify'])
         self.assertTrue(item.get('added'))
 
-    def test_no_result_does_not_stop_and_moves_on(self):
-        """검색 결과가 없으면 묻지 않고 '사용자 없음' 으로 남긴 뒤 다음 사람으로 넘어간다."""
+    def test_no_result_asks_once_then_moves_on(self):
+        """검색 결과가 없으면 자동 선택을 끝내지 않고 확인을 받은 뒤 '사용자 없음' 으로 남기고 넘어간다."""
         from automation import FAIL_NO_USER
         item, asked, clicked = self._run_with('empty', [])
-        self.assertEqual(asked, [])
+        self.assertEqual(asked, ['검색 결과가 없습니다'])
         clicked.assert_not_called()
         self.assertEqual(item.get('failure_reason'), FAIL_NO_USER)
         self.assertFalse(item.get('added'))
+
+    def test_no_result_with_the_defer_option_does_not_ask(self):
+        from automation import FAIL_NO_USER
+        item, asked, clicked = self._run_with('empty', [], defer=True)
+        self.assertEqual(asked, [])
+        clicked.assert_not_called()
+        self.assertEqual(item.get('failure_reason'), FAIL_NO_USER)
+
+    def test_count_of_zero_is_no_result_not_a_click(self):
+        """'검색 결과(0명)' 으로 읽히면 결과가 뜬 것처럼 보여도 첫 줄을 누르지 않는다."""
+        from automation import FAIL_NO_USER
+        item, asked, clicked = self._run_with('new', [0, 0, 0, 0, 0])
+        clicked.assert_not_called()
+        self.assertEqual(asked, ['검색 결과가 없습니다'])
+        self.assertEqual(item.get('failure_reason'), FAIL_NO_USER)
 
     def test_people_with_no_result_are_listed_after_the_run(self):
         from automation import FAIL_NO_USER, FAIL_SEARCH_STALE
@@ -1685,12 +1724,13 @@ class AppFlowTest(unittest.TestCase):
         manual = self.app.config.data.get('manual_confirm')
         self.app.config.data['manual_confirm'] = False   # 켜져 있으면 [계속] 을 기다린다
 
-        def skip(_name, _count):   # 검색 결과가 안 뜬 사람은 묻는다. 여기서는 건너뛴다
+        def skip(*_args):   # 검색 결과가 안 뜬 사람은 확인을 받는다. 여기서는 바로 넘어간다
             self.app.pick_choice = 'skip'
             self.app.continue_event.set()
         try:
             with patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
                     patch.object(self.app, '_ask_pick', side_effect=skip), \
+                    patch.object(self.app, '_ask_confirm', side_effect=skip), \
                     patch.object(m.time, 'sleep', lambda *_: None), \
                     patch.object(self.app, '_result_pixels', return_value=None), \
                     patch.object(self.app, '_do_search'), \
