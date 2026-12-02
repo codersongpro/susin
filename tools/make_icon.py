@@ -11,7 +11,9 @@
   assets/icon.png  256px (앱 창 아이콘, 랜딩페이지 파비콘, 소개 영상)
 """
 
+import io
 import os
+import struct
 import sys
 
 from PIL import Image, ImageChops, ImageDraw
@@ -58,12 +60,47 @@ def draw(size=S):
     return img if size == S else img.resize((size, size), Image.LANCZOS)
 
 
+def _bmp_entry(img):
+    """ICO 안의 한 크기를 BMP(32비트 BGRA + AND 마스크)로. 높이는 마스크까지 두 배로 적는다."""
+    w, h = img.size
+    header = struct.pack('<IiiHHIIiiII', 40, w, h * 2, 1, 32, 0, 0, 0, 0, 0, 0)
+    pixels = img.transpose(Image.FLIP_TOP_BOTTOM).tobytes('raw', 'BGRA')
+    mask_row = ((w + 31) // 32) * 4          # 1비트 마스크, 줄마다 4바이트 맞춤. 알파를 쓰므로 모두 0
+    return header + pixels + bytes(mask_row * h)
+
+
+def save_ico(big, path, sizes):
+    """Windows 탐색기가 어느 버전에서든 읽도록 256px 만 PNG, 나머지는 BMP 로 묶는다.
+
+    Pillow 기본 저장은 모든 크기를 PNG 로 넣는데, 그러면 탐색기가 작은 크기를 못 읽고
+    PyInstaller 기본 아이콘이 그대로 보이는 일이 있었다 (v2.5.0).
+    """
+    entries = []
+    for n in sizes:
+        img = big.resize((n, n), Image.LANCZOS)
+        if n >= 256:
+            buf = io.BytesIO()
+            img.save(buf, 'PNG', optimize=True)
+            data = buf.getvalue()
+        else:
+            data = _bmp_entry(img)
+        entries.append((n, data))
+    offset = 6 + 16 * len(entries)
+    head = struct.pack('<HHH', 0, 1, len(entries))
+    table, blobs = b'', b''
+    for n, data in entries:
+        side = 0 if n >= 256 else n           # 256 은 0 으로 적는다
+        table += struct.pack('<BBBBHHII', side, side, 0, 0, 1, 32, len(data), offset + len(blobs))
+        blobs += data
+    with open(path, 'wb') as out:
+        out.write(head + table + blobs)
+
+
 def main():
     out = os.path.join(ROOT, 'assets')
     big = draw()
     big.resize((256, 256), Image.LANCZOS).save(os.path.join(out, 'icon.png'), optimize=True)
-    sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-    big.save(os.path.join(out, 'icon.ico'), sizes=[(n, n) for n in sizes])
+    save_ico(big, os.path.join(out, 'icon.ico'), [16, 20, 24, 32, 40, 48, 64, 128, 256])
     sys.stdout.reconfigure(encoding='utf-8')
     print('assets/icon.ico, assets/icon.png 를 만들었습니다')
 

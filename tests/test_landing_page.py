@@ -176,6 +176,19 @@ class LandingVideoTest(unittest.TestCase):
         """픽 표시 아이콘: exe, 창, 랜딩페이지 파비콘이 같은 그림을 쓴다."""
         for name in ('icon.ico', 'icon.png'):
             self.assertTrue(os.path.exists(os.path.join(self.root, 'assets', name)), name)
+        # 탐색기가 읽도록 작은 크기는 BMP, 256px 만 PNG (모두 PNG 면 기본 아이콘이 보였다)
+        with open(os.path.join(self.root, 'assets', 'icon.ico'), 'rb') as source:
+            ico = source.read()
+        count = int.from_bytes(ico[4:6], 'little')
+        sides = set()
+        for i in range(count):
+            entry = ico[6 + 16 * i:22 + 16 * i]
+            side = entry[0] or 256
+            offset = int.from_bytes(entry[12:16], 'little')
+            is_png = ico[offset:offset + 4] == b'\x89PNG'
+            self.assertEqual(is_png, side == 256, side)
+            sides.add(side)
+        self.assertTrue({16, 32, 48, 256} <= sides)
         self.assertIn('!assets/icon.png', self.read('.vercelignore').splitlines())
         for page in ('index.html', 'terms.html', 'license.html'):
             self.assertIn('rel="icon" type="image/png" href="assets/icon.png"', self.read(page), page)
