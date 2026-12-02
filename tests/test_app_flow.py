@@ -1600,6 +1600,16 @@ class AppFlowTest(unittest.TestCase):
             self.assertEqual(self.app._show_no_result_list([items[1]]), [])
         shown.assert_not_called()
 
+    def test_people_skipped_by_an_error_are_listed_too(self):
+        """오류로 건너뛴 사람도 끝난 뒤 알린다 (빠지는 것은 반드시 알린다)."""
+        from automation import FAIL_COORDINATE
+        items = [{'org': '가초', 'name': '갑', 'failure_reason': FAIL_COORDINATE}]
+        with patch.object(self.app_module.messagebox, 'showinfo') as shown, \
+                patch.object(self.app, '_log'):
+            missed = self.app._show_no_result_list(items)
+        self.assertEqual([i['name'] for i in missed], ['갑'])
+        self.assertIn('오류로 건너뛴 사람', shown.call_args.args[1])
+
     def test_running_to_the_end_is_the_default(self):
         """기본은 묻지 않고 끝까지 간 뒤 알린다 (그때그때 묻는 것은 [중간에 확인] 을 켤 때만)."""
         import app_config
@@ -1668,6 +1678,82 @@ class AppFlowTest(unittest.TestCase):
         asked.assert_not_called()
         clicked.assert_called_once()
         self.assertTrue(item.get('added'))
+
+    # ── 오류가 나도 끝까지 간다 ──
+    def _run_with_error(self, recover):
+        """두 번째 사람에서 오류가 나는 세 사람을 돌린다."""
+        m = self.app_module
+        items = [{'name': '김충북'}, {'name': '이충북'}, {'name': '박충북'}]
+        self.app.names_list = items
+        self.app.stop_flag.clear()
+
+        def search(text):
+            if text == '이충북':
+                raise RuntimeError('좌표 오류: 소통메신저 창이 움직였거나 가려졌습니다')
+        try:
+            with patch.dict(self.app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
+                    patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(m.time, 'sleep'), \
+                    patch.object(self.app, '_result_pixels', return_value=None), \
+                    patch.object(self.app, '_do_search', side_effect=search) as searched, \
+                    patch.object(self.app, '_wait_for_result', return_value='new'), \
+                    patch.object(self.app, '_run_on_ui', return_value=1), \
+                    patch.object(self.app, '_do_select', return_value='ok'), \
+                    patch.object(self.app, '_recover_after_error', return_value=recover) as recovered, \
+                    patch.object(m, 'pyautogui', types.SimpleNamespace(
+                        FailSafeException=type('FailSafeException', (Exception,), {}))), \
+                    patch.object(self.app, '_log'), \
+                    patch.object(self.app, '_done') as done:
+                self.app._run_dialog_hwnd = 10
+                self.app._worker(tuple(items))
+        finally:
+            self.app._run_dialog_hwnd = None
+            self.app.names_list = []
+        return items, searched, recovered, done
+
+    def test_an_error_on_one_person_does_not_end_the_run(self):
+        """창이 잠깐 가려져 오류가 나도 그 사람만 빼고 끝까지 간다 (사용자 요청)."""
+        for state in ('ok', 'blocked'):
+            items, searched, recovered, done = self._run_with_error(state)
+            self.assertEqual([c.args[0] for c in searched.call_args_list],
+                             ['김충북', '이충북', '박충북'])
+            recovered.assert_called_once()
+            self.assertTrue(items[0].get('added'))
+            self.assertFalse(items[1].get('added'))
+            self.assertTrue(items[1].get('failure_reason'))
+            self.assertTrue(items[2].get('added'))
+            self.assertFalse(done.call_args.args[2], '중지로 끝났다고 하면 안 됩니다')
+
+    def test_recover_closes_leftover_popups_and_checks_the_window(self):
+        """남은 안내창은 Enter 가 아니라 닫기(WM_CLOSE)로 닫고, 창이 닫혔으면 'gone'."""
+        posted, front = [], []
+        alive = {'yes': True}
+        gui = types.SimpleNamespace(
+            IsWindow=lambda h: alive['yes'],
+            GetWindow=lambda h, _kind: 10 if h == 20 else 0,
+            PostMessage=lambda h, msg, *_a: posted.append((h, msg)),
+            SetForegroundWindow=lambda h: front.append(h))
+        self.app._run_dialog_hwnd = 10
+        try:
+            with patch.object(self.app, '_win32gui', return_value=gui), \
+                    patch.object(self.app, '_snapshot_dialogs', return_value={10, 20, 30}), \
+                    patch.object(self.app.stop_flag, 'wait', return_value=False), \
+                    patch.object(self.app, '_click_point', return_value=(1, 1)), \
+                    patch.object(self.app, '_target_at', return_value=True):
+                self.assertEqual(self.app._recover_after_error(), 'ok')
+                self.assertEqual(posted, [(20, 0x0010)])
+                self.assertEqual(front, [10])
+                alive['yes'] = False
+                self.assertEqual(self.app._recover_after_error(), 'gone')
+        finally:
+            self.app._run_dialog_hwnd = None
+
+    def test_a_closed_dialog_ends_the_run(self):
+        """[사용자 선택] 창이 닫혔으면 더 갈 수 없으니 끝낸다."""
+        items, searched, _recovered, done = self._run_with_error('gone')
+        self.assertEqual(searched.call_count, 2)
+        self.assertFalse(items[2].get('added'))
+        self.assertTrue(done.call_args.args[2])
 
     def _observe(self, rows, total, label=True):
         m = self.app_module

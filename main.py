@@ -38,6 +38,8 @@ from app_config import (
 import edufine
 from automation import (
     FAIL_ADD_UNCONFIRMED,
+    FAIL_AUTOMATION,
+    FAIL_COORDINATE,
     FAIL_DUPLICATE,
     FAIL_SAME_NAME_SKIPPED,
     count_message_for,
@@ -5143,10 +5145,21 @@ class App:
                 fail += 1
                 self._log(f'✗  ({e})\n')
                 self._mark_failed(idx, failure_reason_from_error(e), item)
+                # 예전에는 오류가 한 번만 나도 자동 선택을 통째로 끝냈다 (창이 잠깐 가려지거나
+                # 안내창이 남아도 멈췄다). 이제 창을 다시 앞으로 가져와 다음 사람으로 이어 간다
+                # (사용자 요청). 누르기 전마다 위치를 확인하므로 엉뚱한 곳을 누르지는 않는다.
+                # [사용자 선택] 창이 아예 닫혔을 때만 끝낸다.
                 if self._run_dialog_hwnd is not None:
-                    halted = True
-                    self._update_progress(idx + 1, total)
-                    break
+                    state = self._recover_after_error()
+                    if state == 'gone':
+                        self._log('     [사용자 선택] 창이 닫혀 자동 선택을 끝냅니다.\n')
+                        halted = True
+                        self._update_progress(idx + 1, total)
+                        break
+                    if state == 'ok':
+                        self._log('     창을 다시 앞으로 가져와 다음 사람으로 이어 갑니다.\n')
+                    else:
+                        self._log('     창이 가려져 있어 이 분은 건너뛰고 이어 갑니다. 끝난 뒤 확인해 주세요.\n')
 
             self._update_progress(idx + 1, total)
             time.sleep(0.1)
@@ -5356,6 +5369,41 @@ class App:
             if time.monotonic() >= deadline:
                 return set()
             time.sleep(0.1)
+
+    def _recover_after_error(self) -> str:
+        """자동 선택 중 오류가 난 뒤 [사용자 선택] 창을 다시 쓸 수 있게 한다.
+
+        'ok'      세 곳을 다시 누를 수 있다
+        'blocked' 아직 가려져 있다 (다음 사람에서 다시 확인한다)
+        'gone'    창이 닫혔다 (더 갈 수 없다)
+        """
+        window = self._run_dialog_hwnd
+        gui = self._win32gui()
+        if window is None or gui is None:
+            return 'blocked'
+        try:
+            if not gui.IsWindow(window):
+                return 'gone'
+        except Exception:
+            return 'blocked'
+        # 이 창이 띄운 안내창이 남아 있으면 그다음 클릭이 전부 먹지 않는다.
+        # Enter 는 무엇을 확정할지 몰라 쓰지 않고, 닫기(X) 와 같은 WM_CLOSE 만 보낸다.
+        for hwnd in self._snapshot_dialogs():
+            try:
+                if hwnd != window and gui.GetWindow(hwnd, 4) == window:  # GW_OWNER
+                    gui.PostMessage(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            except Exception:
+                continue
+        try:
+            gui.SetForegroundWindow(window)
+        except Exception as exc:
+            logging.info('[사용자 선택] 창을 앞으로 가져오지 못했습니다: %s', exc)
+        self.stop_flag.wait(0.4)
+        try:
+            points = [self._click_point(key) for key in ('search_field', 'result_first', 'add_button')]
+        except (KeyError, TypeError, ValueError):
+            return 'blocked'
+        return 'ok' if all(self._target_at(window, point) for point in points) else 'blocked'
 
     def _is_duplicate_popup(self, hwnds: set) -> bool:
         """새로 뜬 창이 이미 선택된 사용자라는 안내인가."""
@@ -5625,6 +5673,7 @@ class App:
             ('검색 결과가 없어 담지 못한 사람', (FAIL_NO_USER, FAIL_SEARCH_STALE)),
             ('담겼는지 확인하지 못한 사람', (FAIL_ADD_UNCONFIRMED,)),
             ('같은 이름이 여럿이라 건너뛴 사람', (FAIL_SAME_NAME_SKIPPED,)),
+            ('창이 가려지는 등 오류로 건너뛴 사람', (FAIL_COORDINATE, FAIL_AUTOMATION)),
         ]
         missed, parts = [], []
         for title, reasons in groups:
