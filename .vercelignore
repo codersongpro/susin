@@ -12,3 +12,5 @@
 assets/*
 !assets/video/
 !assets/video/*
+# 앱 아이콘(픽 표시)은 파비콘으로 쓴다
+!assets/icon.png

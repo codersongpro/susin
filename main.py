@@ -8,7 +8,7 @@
 """
 
 APP_NAME    = '신통픽'
-APP_VERSION = '2.4.1'
+APP_VERSION = '2.5.0'
 
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -5781,8 +5781,23 @@ class App:
 # ─────────────────────────────────────────────
 #  진입점
 # ─────────────────────────────────────────────
+def set_app_icon(root):
+    """창 제목줄과 작업 표시줄에 픽 표시 아이콘을 단다. 못 달면 기본 아이콘 그대로 둔다."""
+    base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    ico = os.path.join(base, 'assets', 'icon.ico')
+    png = os.path.join(base, 'assets', 'icon.png')
+    try:
+        if sys.platform == 'win32' and os.path.exists(ico):
+            root.iconbitmap(default=ico)    # default: 새로 여는 작은 창도 같은 아이콘
+        elif os.path.exists(png):
+            root.iconphoto(True, tk.PhotoImage(file=png))
+    except Exception as exc:
+        logging.info('앱 아이콘을 달지 못했습니다: %s', exc)
+
+
 if __name__ == '__main__':
     root = tk.Tk()
+    set_app_icon(root)
     App(root)
     root.mainloop()
 

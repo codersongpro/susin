@@ -203,6 +203,8 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="apple-touch-icon" href="assets/icon.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{title}</title>
   <meta name="description" content="{description}" />
@@ -215,7 +217,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <body>
 
 <nav class="glass">
-  <a class="brand" href="index.html">신통픽<small>수신픽 + 소통픽</small></a>
+  <a class="brand" href="index.html"><img src="assets/icon.png" alt="" width="28" height="28" />신통픽<small>수신픽 + 소통픽</small></a>
   <div class="nav-links">
     <a href="index.html">처음으로</a>
     <a href="terms.html">이용약관</a>

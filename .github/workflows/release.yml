@@ -80,6 +80,8 @@ jobs:
           --add-data "org_codes.json;."
           --add-data "assets/수신그룹_양식.xlsx;assets" --add-data "assets/guide;assets/guide"
           --add-data "assets/fonts;assets/fonts"
+          --add-data "assets/icon.ico;assets" --add-data "assets/icon.png;assets"
+          --icon assets/icon.ico
           --add-data "LICENSE;." --add-data "THIRD_PARTY_NOTICES.md;." --add-data "licenses;licenses"
           --exclude-module mouseinfo
           --hidden-import pyperclip
@@ -101,6 +103,8 @@ jobs:
           --add-data "org_codes.json;."
           --add-data "assets/수신그룹_양식.xlsx;assets" --add-data "assets/guide;assets/guide"
           --add-data "assets/fonts;assets/fonts"
+          --add-data "assets/icon.ico;assets" --add-data "assets/icon.png;assets"
+          --icon assets/icon.ico
           --add-data "LICENSE;." --add-data "THIRD_PARTY_NOTICES.md;." --add-data "licenses;licenses"
           --exclude-module mouseinfo
           --hidden-import pyperclip

@@ -154,22 +154,34 @@ class LandingVideoTest(unittest.TestCase):
         cues = json.loads(body[body.index('{'):body.rindex('}') + 1])
         total = cues['total']
         times = []
-        for value in cues.values():
+        for key, value in cues.items():
             if isinstance(value, list):
                 times.extend(value)
-            elif isinstance(value, (int, float)) and value is not total and value != cues['bpm']:
-                times.append(value)
+            elif key == 'dots':
+                times.extend([value['start'], value['end']])
         self.assertTrue(times)
         for at in times:
             self.assertGreaterEqual(at, 0)
             self.assertLess(at, total)
-        # 끼어드는 장면(타이핑 수, 순서 꼬임)의 시각은 그 장면 안에 있어야 한다
-        insert = cues['insert']
-        self.assertLess(insert['at'], total)
-        for value in insert['cues'].values():
-            for at in (value if isinstance(value, list) else [value]):
-                self.assertGreaterEqual(at, 0)
-                self.assertLess(at, insert['dur'])
+        # 장면은 빈틈없이 이어지고 영상 끝에서 끝난다 (한 장면에 한 가지씩, 차분하게)
+        scenes = list(cues['scenes'].values())
+        self.assertEqual(scenes[0][0], 0)
+        self.assertEqual(scenes[-1][1], total)
+        for (_a, b), (c, _d) in zip(scenes, scenes[1:]):
+            self.assertEqual(b, c)
+        for a, b in scenes:
+            self.assertGreaterEqual(b - a, 2.5, '한 장면이 너무 짧으면 정신없어 보입니다')
+
+    def test_app_icon_is_the_pick_mark(self):
+        """픽 표시 아이콘: exe, 창, 랜딩페이지 파비콘이 같은 그림을 쓴다."""
+        for name in ('icon.ico', 'icon.png'):
+            self.assertTrue(os.path.exists(os.path.join(self.root, 'assets', name)), name)
+        self.assertIn('!assets/icon.png', self.read('.vercelignore').splitlines())
+        for page in ('index.html', 'terms.html', 'license.html'):
+            self.assertIn('rel="icon" type="image/png" href="assets/icon.png"', self.read(page), page)
+        workflow = self.read('.github', 'workflows', 'release.yml')
+        self.assertEqual(workflow.count('--icon assets/icon.ico'), 2)
+        self.assertIn('icon=', self.read('sintongpick.spec'))
 
     def test_video_folder_is_deployed_but_other_assets_are_not(self):
         ignore = self.read('.vercelignore').splitlines()

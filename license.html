@@ -2,6 +2,8 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="apple-touch-icon" href="assets/icon.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>라이선스 | 신통픽</title>
   <meta name="description" content="신통픽의 사용 허가서와 사용된 소프트웨어·글꼴의 저작권 및 라이선스 안내입니다." />
@@ -102,6 +104,8 @@
     }
     .brand { font-size: 20px; font-weight: 700; letter-spacing: -.01em; color: var(--ink); text-decoration: none; }
     .brand small { font-size: 12px; font-weight: 500; color: var(--ink-2); margin-left: 8px; }
+    .brand { display: inline-flex; align-items: center; }
+    .brand img { width: 28px; height: 28px; margin-right: 8px; border-radius: 7px; }
     .nav-links { display: flex; gap: 4px; margin-left: auto; }
     .nav-links a {
       padding: 8px 14px; border-radius: 16px; font-size: 14px; font-weight: 500;
@@ -191,7 +195,7 @@
 <body>
 
 <nav class="glass">
-  <a class="brand" href="index.html">신통픽<small>수신픽 + 소통픽</small></a>
+  <a class="brand" href="index.html"><img src="assets/icon.png" alt="" width="28" height="28" />신통픽<small>수신픽 + 소통픽</small></a>
   <div class="nav-links">
     <a href="index.html">처음으로</a>
     <a href="terms.html">이용약관</a>

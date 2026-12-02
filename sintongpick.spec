@@ -9,6 +9,7 @@ a = Analysis(
            ('assets/수신그룹_양식.xlsx', 'assets'),
            ('assets/guide', 'assets/guide'),
            ('assets/fonts', 'assets/fonts'),
+           ('assets/icon.ico', 'assets'), ('assets/icon.png', 'assets'),
            ('LICENSE', '.'), ('THIRD_PARTY_NOTICES.md', '.'),
            ('licenses', 'licenses')],
     hiddenimports=['pyperclip', 'openpyxl', 'PIL', 'win32com.client',
@@ -43,4 +44,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon='assets/icon.ico',     # 픽 표시 (tools/make_icon.py 가 그린다)
 )
