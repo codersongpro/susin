@@ -1368,14 +1368,19 @@ class AppFlowTest(unittest.TestCase):
             self.app.names_list = []
 
     # ── 동명이인: 검색 결과가 여럿이면 멈춘다 ──
-    def _run_one(self, count, choice='continue', selection='ok', wait_result='ok'):
-        """한 사람을 실행하고 검색 결과에 따라 고르거나 건너뛴다."""
+    def _run_one(self, count, choice='continue', selection='ok', wait_result='ok', confirm_each=True):
+        """한 사람을 실행하고 검색 결과에 따라 고르거나 건너뛴다.
+
+        기본값은 [중간에 확인] 을 켠 상태다 (그때만 동명이인에서 멈춘다).
+        """
         m = self.app_module
         item = {'org': '', 'name': '김충북'}
         self.app.names_list = [item]
         self.app.stop_flag.clear()
         manual = self.app.config.data.get('manual_confirm')
+        confirm = self.app.config.data.get('confirm_each')
         self.app.config.data['manual_confirm'] = False
+        self.app.config.data['confirm_each'] = confirm_each
         asked = []
 
         def ask(name, many):
@@ -1400,8 +1405,31 @@ class AppFlowTest(unittest.TestCase):
                 self.app._worker((item,))
         finally:
             self.app.config.data['manual_confirm'] = manual
+            self.app.config.data['confirm_each'] = confirm
             self.app.names_list = []
         return item, asked, clicked
+
+    def test_same_name_is_skipped_and_marked_by_default(self):
+        """기본은 동명이인에서 멈추지 않는다. 아무도 누르지 않고 건너뛰고 몇 명인지 남긴다."""
+        from automation import FAIL_SAME_NAME_SKIPPED
+        from ui_helpers import format_item_label
+        item, asked, clicked = self._run_one(3, confirm_each=False)
+        self.assertEqual(asked, [])
+        clicked.assert_not_called()
+        self.assertFalse(item.get('added'))
+        self.assertEqual(item.get('failure_reason'), FAIL_SAME_NAME_SKIPPED)
+        self.assertEqual(item.get('same_name_count'), 3)
+        self.assertIn('동명이인 3명', format_item_label(item))
+
+    def test_same_name_people_are_listed_with_the_count(self):
+        from automation import FAIL_SAME_NAME_SKIPPED
+        items = [{'name': '김충북', 'failure_reason': FAIL_SAME_NAME_SKIPPED, 'same_name_count': 2}]
+        with patch.object(self.app_module.messagebox, 'showinfo') as shown, \
+                patch.object(self.app, '_log'):
+            self.app._show_no_result_list(items)
+        body = shown.call_args.args[1]
+        self.assertIn('동명이인이 있어 건너뛴 사람', body)
+        self.assertIn('김충북  (동명이인 2명)', body)
 
     def test_several_results_pause_instead_of_clicking_the_first(self):
         """검색 결과가 둘이면 첫 사람을 누르지 않는다. 엉뚱한 사람이 들어갈 수 있다."""

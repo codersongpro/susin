@@ -1,5 +1,7 @@
 """UI formatting helpers."""
 
+from automation import FAIL_SAME_NAME_SKIPPED
+
 GRADE_MARKS = {
     'exact':  '',
     'abbr':   '',
@@ -34,4 +36,7 @@ def format_item_label(item: dict) -> str:
     else:
         label = f'[{org}]  {name}' if org else f'{name}  (소속 없음)'
 
+    many = item.get('same_name_count')
+    if reason == FAIL_SAME_NAME_SKIPPED and many:
+        return f'{label}  (동명이인 {many}명이라 건너뜀)'
     return f'{label}  ({reason})' if reason else label

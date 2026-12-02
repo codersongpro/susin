@@ -459,7 +459,7 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   소통픽은 소통메신저 [사용자 선택] 창에서 명단에 적힌 사람을 한 명씩 검색합니다.
   검색 결과가 뜨면 결과 첫 줄을 자동으로 골라 받는 사람에 넣습니다.
   결과가 한 명으로 읽히면 이름과 소속까지 맞춰 본 뒤 고릅니다.
-  같은 이름이 여럿이면 직접 고를 수 있게 기다립니다.
+  같은 이름이 여럿이면 아무도 고르지 않고 건너뛰며, 동명이인이 있다고 표시합니다.
   검색 결과가 없거나 담겼는지 확인하지 못한 사람이 있어도 묻지 않고 끝까지 진행합니다.
   끝나면 확인이 필요한 사람을 한꺼번에 보여 주고, [결과 보기]로 언제든 다시 볼 수 있습니다.
   그때그때 확인하고 싶으면 [검색 설정]의 [중간에 확인]을 켜세요.
@@ -599,9 +599,11 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   A. [자동 선택] 탭의 [검색 설정]에서 검색 후 대기 시간을 조금 늘려 보세요.
 
   Q. 동명이인이 있어서 걱정돼요.
-  A. 검색 결과가 두 명 이상이면 선택을 기다립니다.
-     소통메신저에서 이름과 소속을 보고 맞는 분을 골라 오른쪽 화살표 버튼을 누른 뒤
-     [계속]을 누르세요. 맞는 분을 찾지 못했다면 [건너뛰기]를 누르세요.
+  A. 검색 결과가 두 명 이상이면 아무도 고르지 않고 건너뜁니다.
+     명단에 '동명이인 N명이라 건너뜀' 으로 빨갛게 남고, 끝난 뒤 따로 모아 보여 줍니다.
+     소통메신저에서 이름과 소속을 보고 맞는 분을 직접 골라 담아 주세요.
+     그때그때 고르고 싶으면 [검색 설정]의 [중간에 확인]을 켜세요. 두 명 이상일 때 멈추고
+     기다리니, 맞는 분을 골라 오른쪽 화살표 버튼을 누른 뒤 [계속]을 누르면 됩니다.
      비교 결과에서 이름만 일치한 분도 소통메신저에서 직접 확인하세요.
 
   Q. HWP 파일이 안 열려요.
@@ -763,7 +765,7 @@ GUIDE_STEPS = {
         ('auto', 'start_button', '자동 선택을 시작하세요',
          '소통메신저 [사용자 선택] 창에서 [전체조직] 탭을 먼저 열어 두세요.\n'
          '[자동 선택 시작]을 누르면 같은 창에서 한 명씩 검색하고 목록에 추가됐는지 확인합니다.\n'
-         '같은 이름이 여럿이면 직접 고를 수 있게 기다립니다. '
+         '같은 이름이 여럿이면 고르지 않고 건너뛰며 동명이인이라고 표시합니다. '
          '검색 결과가 없는 사람이 있어도 끝까지 진행하고, 끝난 뒤 한꺼번에 알려 줍니다. '
          '[결과 보기]로 언제든 다시 볼 수 있습니다.'),
     ],
@@ -2670,7 +2672,7 @@ class App:
         tk.Checkbutton(
             setting.body, variable=self.confirm_var, bg=setting.fill, activebackground=setting.fill,
             command=self._save_search_settings,
-            text='중간에 확인: 검색 결과가 없거나 담겼는지 확인 못 한 사람이 나오면 그때그때 묻습니다. '
+            text='중간에 확인: 검색 결과가 없거나, 담겼는지 확인 못 했거나, 동명이인인 사람이 나오면 그때그때 묻습니다. '
                  '꺼 두면 끝까지 간 뒤 한꺼번에 알려 줍니다.',
             font=ui.font(9), fg=COLORS['on_surface'], justify='left', anchor='w'
         ).grid(row=3, column=0, columnspan=4, sticky='w', pady=(2, 0))
@@ -3031,6 +3033,7 @@ class App:
         item['candidates'] = []
         item['code_missing'] = False
         item.pop('failure_reason', None)
+        item.pop('same_name_count', None)
         self._rebuild_parsed_list()
         self._after_list_edit()
         return True
@@ -3955,6 +3958,7 @@ class App:
         self.continue_event.set()
         for item in run_items:
             item.pop('failure_reason', None)
+            item.pop('same_name_count', None)
             item.pop('added', None)
         self._rebuild_parsed_list()
         self.start_btn.config(state='disabled')
@@ -4788,6 +4792,7 @@ class App:
         for item in result.inside:
             item['added'] = True
             item.pop('failure_reason', None)
+            item.pop('same_name_count', None)
         for item in result.missing:
             item.pop('added', None)
             item['failure_reason'] = reconcile.NOT_IN_MESSENGER
@@ -5084,6 +5089,15 @@ class App:
                 # 직접 고르는 때: 수동 확인 모드, 같은 이름이 여럿으로 읽힘.
                 # 결과가 떴는데 수를 못 읽었을 때는 결과 첫 줄을 그대로 담는다 (사용자 요청).
                 same_name = many is not None and many >= 2
+                if same_name and defer and not manual:
+                    # 동명이인은 고르지 않고 건너뛰어 끝까지 간다 (사용자 요청 2026-12).
+                    # 아무것도 누르지 않으므로 안전 규칙은 그대로고, 끝난 뒤 몇 명인지와 함께 알린다.
+                    fail += 1
+                    item['same_name_count'] = many
+                    self._mark_failed(idx, FAIL_SAME_NAME_SKIPPED, item)
+                    self._log(f'동명이인 {many}명이라 건너뜀, 끝난 뒤 확인해 주세요\n')
+                    self._update_progress(idx + 1, total)
+                    continue
                 if manual or same_name:
                     self.continue_event.clear()
                     if self.stop_flag.is_set():
@@ -5672,7 +5686,7 @@ class App:
         groups = [
             ('검색 결과가 없어 담지 못한 사람', (FAIL_NO_USER, FAIL_SEARCH_STALE)),
             ('담겼는지 확인하지 못한 사람', (FAIL_ADD_UNCONFIRMED,)),
-            ('같은 이름이 여럿이라 건너뛴 사람', (FAIL_SAME_NAME_SKIPPED,)),
+            ('동명이인이 있어 건너뛴 사람', (FAIL_SAME_NAME_SKIPPED,)),
             ('창이 가려지는 등 오류로 건너뛴 사람', (FAIL_COORDINATE, FAIL_AUTOMATION)),
         ]
         missed, parts = [], []
@@ -5682,7 +5696,8 @@ class App:
                 continue
             missed.extend(people)
             shown = people[:15]
-            lines = '\n'.join(f'  · {reconcile.item_label(item)}' for item in shown)
+            lines = '\n'.join(f'  · {reconcile.item_label(item)}{self._same_name_note(item)}'
+                              for item in shown)
             more = f'\n  외 {len(people) - len(shown)}명' if len(people) > len(shown) else ''
             parts.append(f'[{title}] {len(people)}명\n{lines}{more}')
             if not again:
@@ -5696,8 +5711,14 @@ class App:
             f'[결과 보기]로 언제든 다시 볼 수 있습니다.\n\n'
             + '\n\n'.join(parts) +
             '\n\n검색 결과가 없던 분은 소통메신저에서 직접 찾아 담거나, [명단 입력]에서 소속과 이름을 고친 뒤 '
-            '[실패 항목만 다시 실행]을 누르세요. 담겼는지 확인 못 한 분은 [선택된 사용자]에서 확인해 주세요.')
+            '[실패 항목만 다시 실행]을 누르세요. 담겼는지 확인 못 한 분은 [선택된 사용자]에서 확인해 주세요. '
+            '동명이인이 있는 분은 소통메신저에서 소속을 보고 맞는 분을 직접 골라 담아 주세요.')
         return missed
+
+    @staticmethod
+    def _same_name_note(item) -> str:
+        many = item.get('same_name_count')
+        return f'  (동명이인 {many}명)' if many else ''
 
     def _update_progress(self, idx: int, total: int):
         self.root.after(
