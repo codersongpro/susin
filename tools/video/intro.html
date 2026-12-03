@@ -297,15 +297,15 @@ dAu.cntMask = add(dAu, 'mask', [178, 280, 600, 334], { background: '#FAFCFE' });
 dAu.cnt = add(dAu, 'ovtext', null, { left: '184px', top: '281px', fontSize: '40px', letterSpacing: '-.02em' });
 dAu.track = add(dAu, 'mask', [184, 344, 1275, 359], { background: '#E5E5F1' });
 dAu.fill = add(dAu, 'mask', [184, 344, 185, 359], { background: '#4C53BE' });
-dAu.logMask = add(dAu, 'mask', [172, 616, 1266, 758], { background: '#fff' });
-const LOG = [['[1/6] 충청북도교육청 김서연  ... ✓ 담김', 619], ['[2/6] 가경초등학교 박지후  ... ✓ 담김', 643],
-             ['[3/6] 충주중학교 정우진  ... ✓ 담김', 666], ['[4/6] 학성초등학교 최하은  ... 동명이인 2명이라 건너뜀, 끝난 뒤 확인해 주세요', 689]];
+dAu.logMask = add(dAu, 'mask', [174, 625, 1266, 760], { background: '#fff' });
+const LOG = [['[1/6] 충청북도교육청 김서연  ... ✓ 담김', 629], ['[2/6] 가경초등학교 박지후  ... ✓ 담김', 652],
+             ['[3/6] 충주중학교 정우진  ... ✓ 담김', 675], ['[4/6] 학성초등학교 최하은  ... 동명이인 2명이라 건너뜀, 끝난 뒤 확인해 주세요', 698]];
 dAu.lines = LOG.map(([text, y], i) => {
   const line = add(dAu, 'logline' + (i === 3 ? ' bad' : ''), null, { top: y + 'px' });
   line.textContent = text;
   return line;
 });
-dAu.spot = add(dAu, 'spot', [163, 512, 360, 558]);
+dAu.spot = add(dAu, 'spot', [161, 564, 360, 612]);
 [dAu.cur, dAu.rip] = cursorOf(dAu);
 
 /* 그림 속 사각형이 화면 틀 가운데에 오도록 (배율, x, y) */
@@ -444,7 +444,7 @@ function render(t) {
     line.style.clipPath = `inset(0 ${100 - p * 100}% 0 0)`;
   });
   css(dAu.spot, Math.min(tw(t, 24.1, 24.5), 1 - tw(t, 24.9, 25.2)));
-  setCursor(dAu, t, [[23.9, 900, 700], [24.4, 262, 536], [25.0, 262, 536], [25.8, 1180, 820]], CUE.clicks[1],
+  setCursor(dAu, t, [[23.9, 900, 700], [24.4, 260, 588], [25.0, 260, 588], [25.8, 1180, 820]], CUE.clicks[1],
             Math.min(tw(t, 23.9, 24.2), 1 - tw(t, 25.4, 25.8)));
 
   /* 5. 끝까지 가고 모아서 알림 */

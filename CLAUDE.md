@@ -80,6 +80,9 @@ GitHub Release 본문이 된다. 빠뜨리면 릴리즈 노트에 "CHANGELOG.md 
 - Pillow 가 없어도 앱은 떠야 한다. 유리 바탕이 평평한 색으로 바뀔 뿐이다.
 - 랜딩페이지 화면 캡처는 `assets/landing/*.webp` 이고 `index.html` 에 `data-shot` 으로 박는다.
   앱 화면을 바꾸면 다시 찍고 `python3 tools/embed_guide_images.py --apply` 를 돌린다.
+  다시 찍기는 `xvfb-run -a -s "-screen 0 1600x1000x24" python3 tools/capture_landing.py` 가 열두 장을 한꺼번에 한다
+  (Pretendard 를 `~/.fonts` 에 넣어 둔다). 위젯 자리는 `assets/landing/positions.json` 에 남으니, 영상의 강조 상자와
+  가림 좌표(`tools/video/scenes.html`, `intro.html`)를 이 값에 맞춘다.
   캡처에는 지어낸 이름만 쓴다. 실제 선생님 이름을 넣지 않는다.
 - 랜딩페이지는 글자 중심(큰 제목, 숫자 띠, 절 번호)이다. 새 절을 넣으면 `class="glass numbered"` 를 붙여
   번호가 이어지게 한다.

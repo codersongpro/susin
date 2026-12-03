@@ -913,13 +913,17 @@ class ResultReport(tk.Toplevel):
                                 wraplength=ui.px(520))
         self.verdict.pack(anchor='w', padx=12, pady=(2, 6))
 
+        # 단추 줄을 먼저 아래에 붙여 둔다. 안내 글이 길어져도 단추가 창 밖으로 밀려나지 않는다.
+        self.status = tk.Label(self, text='', bg=bg, fg=COLORS['ok'], font=ui.font(9))
+        self.status.pack(side='bottom', pady=(0, 8))
+        row = tk.Frame(self, bg=bg)
+        row.pack(side='bottom', fill='x', padx=12, pady=10)
+
         box, self.text = ui.text_field(self, height=12, wrap='word')
         box.pack(fill='both', expand=True, padx=12, pady=4)
         self.text.insert('1.0', self.missing_text() or f'빠진 {who}이 없습니다.')
         self.text.config(state='disabled', fg=COLORS['error'] if not ok else COLORS['ok'])
 
-        row = tk.Frame(self, bg=bg)
-        row.pack(fill='x', padx=12, pady=10)
         if not ok:
             M3Button(
                 row,
@@ -931,9 +935,6 @@ class ResultReport(tk.Toplevel):
         if on_retry and not ok:
             M3Button(row, text='빠진 것만 다시 실행', command=self._retry, variant='tonal').pack(side='left', padx=4)
         M3Button(row, text='닫기', command=self.destroy, variant='text').pack(side='right', padx=4)
-
-        self.status = tk.Label(self, text='', bg=bg, fg=COLORS['ok'], font=ui.font(9))
-        self.status.pack(pady=(0, 8))
 
         if shown_count is not None:
             self.check_count()
@@ -2696,7 +2697,8 @@ class App:
         tk.Checkbutton(
             setting.body, variable=self.confirm_var, bg=setting.fill, activebackground=setting.fill,
             command=self._save_search_settings,
-            text='중간에 확인: 검색 결과가 없거나, 담겼는지 확인 못 했거나, 동명이인인 사람이 나오면 그때그때 묻습니다. '
+            # 한 줄이면 카드보다 넓어져 오른쪽이 잘린다. 줄을 나눠 둔다 (배율이 바뀌어도 그대로 맞는다)
+            text='중간에 확인: 검색 결과가 없거나, 담겼는지 확인 못 했거나, 동명이인이 나오면 그때그때 묻습니다.\n'
                  '꺼 두면 끝까지 간 뒤 한꺼번에 알려 줍니다.',
             font=ui.font(9), fg=COLORS['on_surface'], justify='left', anchor='w'
         ).grid(row=3, column=0, columnspan=4, sticky='w', pady=(2, 0))
@@ -4473,8 +4475,9 @@ class App:
                  padx=12, pady=8).pack(fill='x')
         tk.Label(
             win,
-            text=('소통메신저에서 이름과 소속을 확인해 주세요. 맞는 분을 고르고 오른쪽 화살표를 '
-                  '누른 뒤 [계속]을 누르세요. 맞는 분이 없다면 [건너뛰기]를 누르세요.'),
+            # 한 줄로 두면 창이 화면 너비만큼 길어진다. 문장마다 줄을 나눈다
+            text=('소통메신저에서 이름과 소속을 확인해 주세요.\n맞는 분을 고르고 오른쪽 화살표를 '
+                  '누른 뒤 [계속]을 누르세요.\n맞는 분이 없다면 [건너뛰기]를 누르세요.'),
             font=ui.font(9), justify='left', padx=12, pady=8
         ).pack(anchor='w')
         row = tk.Frame(win)
