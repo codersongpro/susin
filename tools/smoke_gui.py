@@ -207,6 +207,23 @@ def main():
     window.destroy()
     print('결과 보기 창 ok')
 
+    # 모니터 여러 대: 모니터 목록을 읽고, 화면 DC 로 작은 영역을 찍고, 결과 영역이 모니터 안에 든다
+    import screen
+    monitors = screen.monitor_rects()
+    assert monitors, '모니터 목록을 읽지 못했습니다'
+    left, top, right, bottom = monitors[0]
+    shot = screen.grab(left, top, 40, 10)
+    assert shot is not None and shot.size == (40, 10), shot
+    print(f'모니터 {len(monitors)}대, 배율 처리 {app_module.DPI_MODE}, 화면 읽기 ok')
+
+    # [빠진 사람만 다시 시도] 단추에 몇 명인지 적힌다
+    app.names_list = [{'org': '가초', 'name': '갑돌', 'failure_reason': '목록 읽기 미완료, 확인 보류'}]
+    app._refresh_failed_retry_state()
+    assert app.retry_failed_btn.cget('text') == '빠진 사람만 다시 시도 (1명)', app.retry_failed_btn.cget('text')
+    app.names_list = []
+    app._refresh_failed_retry_state()
+    print('다시 시도 단추 ok')
+
     # 동명이인 고르기 창
     app._ask_pick('김충북', 2)
     assert app.pick_window.winfo_exists()

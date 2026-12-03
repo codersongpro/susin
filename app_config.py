@@ -59,6 +59,8 @@ COORD_DEFAULTS = {
     # 좌표를 잡을 때의 화면 크기. 해상도나 배율이 바뀌면 알려 주기 위해 남긴다.
     'screen_w': None,
     'screen_h': None,
+    # 위치를 잡을 때의 모니터 배치 (screen.layout_signature). 모니터를 빼거나 옮기면 다르다.
+    'screen_layout': None,
 }
 
 # 에듀파인 일괄등록 양식에 매번 들어가지만 사람마다 고정인 값

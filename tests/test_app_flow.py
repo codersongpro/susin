@@ -997,8 +997,8 @@ class AppFlowTest(unittest.TestCase):
         self.assertEqual((left, top), (0, 0))
         self.assertEqual((width, height), (RESULT_SCAN_WIDTH, RESULT_SCAN_HEIGHT))
 
-    def test_coordinate_outside_the_main_monitor_is_refused(self):
-        """보조 모니터 좌표를 주 모니터 안으로 끌어와 보지 않는다.
+    def test_coordinate_outside_every_monitor_is_refused(self):
+        """어느 모니터에도 없는 좌표를 가까운 모니터 안으로 끌어와 보지 않는다.
 
         끌어오면 엉뚱한 자리를 결과로 읽어 다른 사람을 넣을 수 있다.
         """
@@ -1009,14 +1009,69 @@ class AppFlowTest(unittest.TestCase):
                 self.app._result_region()
         message = str(caught.exception)
         self.assertIn('좌표 오류', message)
-        self.assertIn('주 모니터', message)
+        self.assertIn('모니터', message)
 
-    def test_negative_coordinate_is_refused(self):
+    def test_negative_coordinate_without_a_left_monitor_is_refused(self):
         self._use_result_coords(x=-300, y=400)
         with patch.object(self.app_module, 'pyautogui',
                           _fake_screen([], 0, 0, screen=(1920, 1080))):
             with self.assertRaises(RuntimeError):
                 self.app._result_region()
+
+    def test_result_on_a_second_or_third_monitor_is_read_there(self):
+        """듀얼, 트리플 모니터: 보조 모니터(왼쪽은 좌표가 음수)의 결과도 그 모니터 안에서 읽는다."""
+        from automation import RESULT_SCAN_HEIGHT, RESULT_SCAN_WIDTH
+        monitors = [(-1920, 0, 0, 1080), (0, 0, 2560, 1440), (2560, 200, 4480, 1280)]
+        with patch.object(self.app_module.screen, 'monitor_rects', return_value=monitors):
+            self._use_result_coords(x=-1000, y=400)
+            self.assertEqual(self.app._result_region(),
+                             (-1000 - RESULT_SCAN_WIDTH // 2, 400 - RESULT_SCAN_HEIGHT // 2,
+                              RESULT_SCAN_WIDTH, RESULT_SCAN_HEIGHT))
+            # 오른쪽 모니터 끝에 붙은 결과는 이웃(빈 곳)으로 넘어가지 않게 그 모니터 안으로 들인다
+            self._use_result_coords(x=4470, y=205)
+            left, top, width, height = self.app._result_region()
+            self.assertEqual((left + width, top), (4480, 200))
+            # 모니터 사이 빈 곳(세 번째 모니터 위쪽)은 어느 모니터에도 없다
+            self._use_result_coords(x=3000, y=100)
+            with self.assertRaises(RuntimeError):
+                self.app._result_region()
+
+    def test_result_pixels_use_the_all_monitor_reader_first(self):
+        shot = _FakeShot([(255, 255, 255)] * 4, 2, 2)
+        fake = MagicMock()
+        self._use_result_coords(x=-500, y=300)
+        with patch.object(self.app_module.screen, 'monitor_rects',
+                          return_value=[(-1920, 0, 0, 1080), (0, 0, 1920, 1080)]), \
+                patch.object(self.app_module.screen, 'grab', return_value=shot) as grabbed, \
+                patch.object(self.app_module, 'pyautogui', fake):
+            pixels = self.app._result_pixels()
+        self.assertIsNotNone(pixels)
+        self.assertLess(grabbed.call_args.args[0], 0)
+        fake.screenshot.assert_not_called()
+
+    def test_left_monitor_is_not_the_emergency_corner(self):
+        """주 모니터 왼쪽 모니터(x 가 음수)에 마우스가 있어도 긴급 중지 자리로 보지 않는다."""
+        m = self.app_module
+        fake = types.SimpleNamespace(FAILSAFE_POINTS=[(0, 0), (0, 1079), (1919, 0), (1919, 1079)])
+        with patch.object(m, 'pyautogui', fake):
+            self.assertFalse(m.App._near_fail_safe((-800, 400)))
+            self.assertFalse(m.App._near_fail_safe((500, 1)))
+            self.assertTrue(m.App._near_fail_safe((1, 1)))
+            self.assertTrue(m.App._near_fail_safe((1919, 1078)))
+
+    def test_start_warns_when_the_monitor_layout_changed(self):
+        saved = self.app.config.data.get('screen_layout')
+        self.app.config.data['screen_layout'] = '-1920,0,0,1080;0,0,1920,1080'
+        try:
+            with patch.object(self.app_module.screen, 'monitor_rects',
+                              return_value=[(0, 0, 1920, 1080)]), \
+                    patch.object(self.app_module.messagebox, 'askyesno',
+                                 return_value=False) as asked:
+                self.assertFalse(self.app._confirm_screen_unchanged())
+            asked.assert_called_once()
+            self.assertIn('모니터', asked.call_args.args[0])
+        finally:
+            self.app.config.data['screen_layout'] = saved
 
     def test_start_warns_when_the_screen_size_changed(self):
         """해상도가 바뀌었으면 묻고, 사용자가 아니라고 하면 시작하지 않는다."""
@@ -1170,7 +1225,7 @@ class AppFlowTest(unittest.TestCase):
                 self.assertEqual(self.app._click_add_once(.1, still_matches=lambda: False), 'changed')
         finally:
             self.app.config.data.update(saved)
-        fake.click.assert_called_once_with(500, 300)
+        fake.click.assert_called_once_with(500, 300, _pause=False)
 
     def test_changed_result_is_marked_for_retry_and_run_goes_on(self):
         from automation import FAIL_SEARCH_STALE
@@ -1408,6 +1463,57 @@ class AppFlowTest(unittest.TestCase):
             self.app.config.data['confirm_each'] = confirm
             self.app.names_list = []
         return item, asked, clicked
+
+    def test_worker_reads_the_selected_list_once_while_people_keep_being_added(self):
+        """앞사람을 담고 확인한 목록을 다음 사람의 '담기 전 목록' 으로 쓴다 (한 사람마다 다시 읽지 않는다)."""
+        from collections import Counter
+        m = self.app_module
+        items = [{'org': '가초', 'name': '갑돌'}, {'org': '나초', 'name': '을순'},
+                 {'org': '다초', 'name': '병문'}]
+        self.app.names_list = items
+        self.app.stop_flag.clear()
+        saved = {k: self.app.config.data.get(k) for k in ('manual_confirm', 'confirm_each')}
+        self.app.config.data.update(manual_confirm=False, confirm_each=False)
+        befores = []
+
+        def select(name, before, org='', verify=True):
+            befores.append(before)
+            self.app._known_selected = before + Counter({name: 1})
+            return 'ok'
+
+        try:
+            with patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(m.time, 'sleep', lambda *_: None), \
+                    patch.object(self.app, '_result_pixels', return_value=None), \
+                    patch.object(self.app, '_do_search'), \
+                    patch.object(self.app, '_wait_for_result', return_value='new'), \
+                    patch.object(self.app, '_read_search_count', return_value=1), \
+                    patch.object(self.app, '_read_add_observation',
+                                 return_value=Counter({'정수신': 1})) as read, \
+                    patch.object(self.app, '_do_select', side_effect=select), \
+                    patch.object(self.app, '_log'), \
+                    patch.object(self.app, '_done'):
+                self.app._worker(tuple(items))
+            read.assert_called_once()
+            self.assertEqual(befores[2], Counter({'정수신': 1, '갑돌': 1, '을순': 1}))
+            self.assertTrue(all(item.get('added') for item in items))
+        finally:
+            self.app.config.data.update(saved)
+            self.app.names_list = []
+
+    def test_late_duplicate_popup_is_caught_while_checking_the_list(self):
+        """안내창을 짧게만 기다려도, 목록을 읽는 동안 늦게 뜬 '선택된 사용자' 안내창을 알아본다."""
+        from collections import Counter
+        before = Counter({'김충북': 1})
+        self.app.stop_flag.clear()
+        with patch.object(self.app, '_click_add_once', return_value='clicked') as clicked, \
+                patch.object(self.app, '_read_add_observation', return_value=before), \
+                patch.object(self.app, '_new_owned_dialogs', return_value={7}), \
+                patch.object(self.app, '_is_duplicate_popup', return_value=True), \
+                patch.object(self.app, '_close_dialogs', return_value=True):
+            self.app._dialogs_before_add = set()
+            self.assertEqual(self.app._do_select('김충북', before, verify=False), 'duplicate')
+        self.assertEqual(clicked.call_args.args[0], self.app_module.POPUP_WAIT_FAST)
 
     def test_same_name_is_skipped_and_marked_by_default(self):
         """기본은 동명이인에서 멈추지 않는다. 아무도 누르지 않고 건너뛰고 몇 명인지 남긴다."""
@@ -1902,21 +2008,58 @@ class AppFlowTest(unittest.TestCase):
             self.app.names_list = []
             self.app.config.data['manual_confirm'] = manual
 
-    def test_retry_skips_people_who_are_already_selected_or_need_confirmation(self):
-        from automation import FAIL_DUPLICATE, FAIL_NO_USER
+    def test_retry_takes_failed_unread_and_unconfirmed_people_only(self):
+        """[빠진 사람만 다시 시도]: 실패, 목록 읽기 미완료(확인 보류), 담겼는지 확인 못 한 사람만 돌린다.
+
+        이미 담긴 사람, 동명이인, 이름만 맞아 본인 확인이 필요한 사람은 다시 돌리지 않는다.
+        """
+        from automation import (FAIL_ADD_UNCONFIRMED, FAIL_AUTOMATION, FAIL_DUPLICATE,
+                                FAIL_NO_USER, FAIL_SAME_NAME_SKIPPED)
         self.app.names_list = [
             {'org': '가초', 'name': '갑', 'failure_reason': FAIL_NO_USER},
             {'org': '나초', 'name': '을', 'failure_reason': FAIL_DUPLICATE},
             {'org': '다초', 'name': '병', 'failure_reason': '이름 일치, 본인 확인 필요'},
             {'org': '라초', 'name': '정', 'failure_reason': '목록 읽기 미완료, 확인 보류'},
+            {'org': '마초', 'name': '무', 'failure_reason': FAIL_ADD_UNCONFIRMED},
+            {'org': '바초', 'name': '기', 'failure_reason': FAIL_AUTOMATION},
+            {'org': '사초', 'name': '경', 'failure_reason': FAIL_SAME_NAME_SKIPPED},
+            {'org': '아초', 'name': '신', 'added': True},
         ]
         try:
             with patch.object(self.app, '_start') as started:
                 self.app._retry_failed()
-            self.assertEqual([i['name'] for i in started.call_args.args[0]], ['갑'])
-            self.assertEqual(len(self.app.names_list), 4)
+            self.assertEqual([i['name'] for i in started.call_args.args[0]], ['갑', '정', '무', '기'])
+            self.assertEqual(len(self.app.names_list), 8)
         finally:
             self.app.names_list = []
+
+    def test_retry_button_shows_how_many(self):
+        from automation import FAIL_NO_USER
+        self.app.names_list = [{'org': '가초', 'name': '갑', 'failure_reason': FAIL_NO_USER},
+                               {'org': '라초', 'name': '정', 'failure_reason': '목록 읽기 미완료, 확인 보류'}]
+        try:
+            with patch.object(self.app, 'retry_failed_btn') as btn:
+                self.app._refresh_failed_retry_state()
+            btn.config.assert_called_with(state='normal', text='빠진 사람만 다시 시도 (2명)')
+        finally:
+            self.app.names_list = []
+
+    def test_retry_goes_on_when_the_list_cannot_be_read_again(self):
+        """비교한 창을 다시 읽다 끝까지 못 읽어도 멈추지 않고, 담긴 것으로 확인된 사람만 빼고 돌린다."""
+        import reconcile
+        items = [{'org': '나초', 'name': '을순', 'failure_reason': reconcile.NOT_IN_MESSENGER},
+                 {'org': '다초', 'name': '병문', 'failure_reason': reconcile.READ_INCOMPLETE}]
+        self.app.names_list = items
+        self.app._last_compare_window = 10
+        try:
+            snapshot = reconcile.MessengerSnapshot(['을순 [교사]'], False, 10)
+            with patch.object(self.app, '_read_messenger_selected', return_value=(snapshot, '')), \
+                    patch.object(self.app, '_start') as started:
+                self.app._retry_failed()
+            started.assert_called_once_with([items[1]], expected_window=10)
+        finally:
+            self.app.names_list = []
+            self.app._last_compare_window = None
 
     def test_result_report_compares_the_typed_count(self):
         import reconcile

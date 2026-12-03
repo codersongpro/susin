@@ -63,6 +63,7 @@ from automation import (
     FAIL_NO_USER,
     FAIL_SEARCH_STALE,
     POPUP_WAIT_ADD,
+    POPUP_WAIT_FAST,
     RESULT_SCAN_HEIGHT,
     RESULT_SCAN_WIDTH,
     RESULT_WAIT_MIN,
@@ -112,9 +113,16 @@ except OSError:
     # 로그를 못 써도 앱의 핵심 기능은 실행되어야 한다.
     logging.basicConfig(level=logging.INFO)
 
+import screen
+
+# 모니터마다 배율이 달라도 마우스 좌표, 창 위치, 화면 픽셀이 같은 실제 픽셀로 맞게 한다.
+# pyautogui 를 가져오기 전, 창을 만들기 전에 정해야 한다 (pyautogui 가 가져올 때 따로 정한다).
+DPI_MODE = screen.enable_dpi_awareness()
+
 try:
     import pyautogui
-    pyautogui.PAUSE = 0.3
+    # 자동 선택은 누를 때마다 직접 쉰다 (_pause=False). 이 값은 위치 캡처, 스크롤 같은 다른 조작에만 붙는다.
+    pyautogui.PAUSE = 0.1
     pyautogui.FAILSAFE = True
 except ImportError:
     pyautogui = None
@@ -396,8 +404,13 @@ class CaptureDialog(tk.Toplevel):
         if self._finished or not self.winfo_exists():
             return
         pos = pyautogui.position()
+        # 모니터가 여럿이면 지금 어느 모니터 위에 있는지도 보여 준다
+        if getattr(self, '_monitors', None) is None:
+            self._monitors = screen.monitor_rects()
+        number = screen.monitor_number(pos.x, pos.y, self._monitors) if len(self._monitors) > 1 else None
+        where = f'  ·  모니터 {number}' if number else ''
         self.status.config(
-            text=f'현재 위치 ({pos.x}, {pos.y})  ·  클릭 또는 Enter로 저장  ·  Esc로 취소')
+            text=f'현재 위치 ({pos.x}, {pos.y}){where}  ·  클릭 또는 Enter로 저장  ·  Esc로 취소')
 
         # 소통메신저가 앞에 나와 있어도 클릭과 Enter 가 먹어야 한다.
         if key_is_down(VK_ESCAPE):
@@ -471,6 +484,9 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   목록을 다 읽어서 누락이 확인된 사람만 [누락된 N명 소통메신저에 추가]로 다시 담을 수 있습니다.
   [자동 선택] 탭의 [소통메신저와 비교]를 누르면 다시 비교할 수 있습니다.
   [결과 보기]를 누르면 마지막 자동 선택에서 누가 담기고 누가 빠졌는지 사유별로 볼 수 있습니다.
+  [빠진 사람만 다시 시도]를 누르면 검색 결과가 없던 사람, 목록 읽기 미완료로 확인을 미룬 사람,
+  담겼는지 확인 못 한 사람, 오류로 건너뛴 사람만 다시 담습니다. 단추에 몇 명인지 적혀 있습니다.
+  이미 담긴 사람은 소통메신저가 '선택된 사용자 입니다' 로 알려 주므로 두 번 담기지 않습니다.
 
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -587,6 +603,11 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   Q. 프로그램이 엉뚱한 위치를 클릭해요.
   A. 소통메신저 창을 옮기셨을 수 있습니다.
      [위치 설정] 탭에서 세 곳의 마우스 위치를 다시 캡처하고 저장하세요.
+
+  Q. 모니터가 두 대, 세 대예요.
+  A. 소통메신저를 어느 모니터에 두어도 됩니다. 확대 배율이 모니터마다 달라도 위치가 맞습니다.
+     위치를 캡처할 때 마우스가 몇 번째 모니터에 있는지 함께 보여 줍니다.
+     모니터를 빼거나 자리를 바꿨으면 세 곳을 다시 캡처하세요. 시작할 때 달라졌는지 물어봅니다.
 
   Q. 검색은 됐는데 추가가 안 돼요.
   A. [선택된 사용자] 목록에 해당 사람이 있는지 먼저 확인하세요.
@@ -1171,12 +1192,15 @@ def _grab_window(win):
         w, h = win.winfo_width(), win.winfo_height()
         if w < 50 or h < 50:
             return None
-        try:
-            import pyautogui
-            shot = pyautogui.screenshot(region=(x, y, w, h))
-        except Exception:
-            from PIL import ImageGrab
-            shot = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+        # 보조 모니터에 있는 창도 찍는다 (pyautogui 는 주 모니터만 본다)
+        shot = screen.grab(x, y, w, h)
+        if shot is None:
+            try:
+                import pyautogui
+                shot = pyautogui.screenshot(region=(x, y, w, h))
+            except Exception:
+                from PIL import ImageGrab
+                shot = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
         shot = shot.convert('RGB')
         if shot.size != (w, h):
             shot = shot.resize((w, h))
@@ -2698,9 +2722,10 @@ class App:
             command=self._stop
         )
         self.stop_btn.pack(side='left', padx=3)
+        # 실패, 목록 읽기 미완료(확인 보류), 담겼는지 확인 못 한 사람만 다시 담는다 (사용자 요청 2026-12)
         self.retry_failed_btn = M3Button(
             btn_frame,
-            text='실패 항목만 다시 실행',
+            text=self.RETRY_LABEL,
             variant='tonal',
             state='disabled',
             command=self._retry_failed
@@ -2832,13 +2857,15 @@ class App:
                      f'수동 확인 {manual}  ·  대기 {delay}초'
             )
 
+    RETRY_LABEL = '빠진 사람만 다시 시도'
+
     def _refresh_failed_retry_state(self):
-        retryable = bool(self._failed_items())
-        states = {'retry_failed_btn': retryable}
-        for name, on in states.items():
-            btn = getattr(self, name, None)
-            if btn:
-                btn.config(state='normal' if on else 'disabled')
+        """[빠진 사람만 다시 시도] 단추를 켜고 끄며, 몇 명인지 단추에 적는다."""
+        count = len(self._failed_items())
+        btn = getattr(self, 'retry_failed_btn', None)
+        if btn:
+            btn.config(state='normal' if count else 'disabled',
+                       text=f'{self.RETRY_LABEL} ({count}명)' if count else self.RETRY_LABEL)
 
     @staticmethod
     def _org_needs_review(item: dict) -> bool:
@@ -3786,6 +3813,10 @@ class App:
             size = self._screen_size()
             if size:
                 self.config.data['screen_w'], self.config.data['screen_h'] = size
+            # 모니터 배치도 남긴다. 모니터를 빼거나 자리를 바꾸면 보조 모니터의 좌표가 어긋난다.
+            layout = screen.layout_signature(self._monitor_rects(fallback=False))
+            if layout:
+                self.config.data['screen_layout'] = layout
             # 잡자마자 저장한다. [설정 저장] 을 누르지 않고 앱을 닫아
             # 다시 잡아야 하는 일이 없도록.
             self.config.save()
@@ -3984,6 +4015,16 @@ class App:
         saved_w = self.config.data.get('screen_w')
         saved_h = self.config.data.get('screen_h')
         current = self._screen_size()
+        saved_layout = self.config.data.get('screen_layout')
+        layout = screen.layout_signature(self._monitor_rects(fallback=False))
+        if saved_layout and layout and saved_layout != layout:
+            return messagebox.askyesno(
+                '모니터 배치가 달라졌습니다',
+                '위치를 캡처할 때와 모니터 수나 배치, 해상도가 다릅니다.\n\n'
+                '모니터를 빼거나 자리를 바꾸면 저장해 둔 위치가 어긋나 엉뚱한 곳을 누르게 됩니다. '
+                '[위치 설정] 탭에서 세 곳을 다시 캡처해 주세요.\n\n'
+                '그래도 지금 이대로 시작할까요?'
+            )
         if not (saved_w and saved_h and current):
             return True
         if (saved_w, saved_h) == current:
@@ -4068,18 +4109,33 @@ class App:
         self.continue_event.set()
         self.continue_btn.config(state='disabled')
 
+    # [빠진 사람만 다시 시도] 에서 빼는 사유. 이미 담긴 사람, 사람이 직접 골라야 하는 사람이다.
+    # (동명이인은 다시 돌려도 또 건너뛰고, 이름만 맞는 사람은 본인인지 사람이 봐야 한다.)
+    RETRY_SKIP = (FAIL_DUPLICATE, FAIL_SAME_NAME_SKIPPED,
+                  reconcile.NAME_ONLY, reconcile.NAME_UNAVAILABLE)
+
     def _failed_items(self) -> list:
-        """다시 검색해도 이미 선택한 사람을 재시도할 위험이 없는 항목."""
-        skip = (None, '', FAIL_DUPLICATE, *reconcile.REVIEW_ONLY)
-        return [item for item in self.names_list if item.get('failure_reason') not in skip]
+        """다시 시도할 사람: 실패, 목록 읽기 미완료(확인 보류), 담겼는지 확인 못 함.
+
+        이미 담긴 사람을 다시 눌러도 소통메신저가 '선택된 사용자 입니다' 안내창을 띄울 뿐
+        두 번 담기지 않고, 자동 선택이 그 안내창을 알아보고 닫는다. 그래서 확인을 못 한 사람도
+        다시 돌려도 안전하다.
+        """
+        return [item for item in self.names_list
+                if not item.get('added')
+                and item.get('failure_reason') not in (None, '', *self.RETRY_SKIP)]
 
     def _retry_failed(self):
+        """[빠진 사람만 다시 시도]: 명단은 그대로 두고 빠진 사람만 다시 담는다."""
         failed = self._failed_items()
         if not failed:
-            messagebox.showinfo('알림', '다시 실행할 실패 항목이 없습니다.')
+            messagebox.showinfo('알림', '다시 시도할 사람이 없습니다.')
             return
-        if any(item['failure_reason'] == reconcile.NOT_IN_MESSENGER for item in failed):
-            self._add_missing_to_messenger(failed, window=getattr(self, '_last_compare_window', None))
+        window = getattr(self, '_last_compare_window', None)
+        if window is not None and any(
+                item['failure_reason'] == reconcile.NOT_IN_MESSENGER for item in failed):
+            # 비교한 그 창의 목록을 다시 읽어, 그새 담긴 사람은 빼고 돌린다
+            self._add_missing_to_messenger(failed, window=window, retry_unread=True)
             return
         self._start(failed)
 
@@ -4600,7 +4656,7 @@ class App:
             home = pyautogui.position()
         except Exception:
             home = None
-        if home is not None and (home[0] <= 2 or home[1] <= 2):
+        if home is not None and self._near_fail_safe(home):
             # 긴급 중지로 마우스가 화면 모서리에 있다. 움직이면 안전장치에 걸리고,
             # 사용자도 멈추려던 참이므로 마우스를 건드리지 않는다.
             return first, ('마우스가 화면 모서리에 있어 스크롤하지 않았습니다. '
@@ -4609,7 +4665,7 @@ class App:
             return first, '선택된 목록이 가려져 있어 화면 읽기에서 찾은 줄만 사용했습니다.'
         collected = list(first)
         try:
-            pyautogui.moveTo(*anchor)
+            self._move_mouse(*anchor)
             pyautogui.scroll(self.SCROLL_TOP_CLICKS)
             time.sleep(self.SCROLL_PAUSE)
             last = read()
@@ -4641,7 +4697,7 @@ class App:
         finally:
             try:
                 if pyautogui.position() == anchor:
-                    pyautogui.moveTo(*home)
+                    self._move_mouse(*home)
             except Exception:
                 pass
         rows = max(collected, first, key=len)
@@ -4698,8 +4754,13 @@ class App:
                                note=snapshot.note)
         return result
 
-    def _add_missing_to_messenger(self, items, *, window):
-        """같은 창을 다시 읽어 여전히 누락된 사람만 담는다."""
+    def _add_missing_to_messenger(self, items, *, window, retry_unread=False):
+        """같은 창을 다시 읽어 여전히 누락된 사람만 담는다.
+
+        retry_unread 이면 목록을 끝까지 못 읽어도 멈추지 않는다. 담긴 것으로 확인된 사람만 빼고
+        나머지를 다시 돌린다 ([빠진 사람만 다시 시도]). 이미 담긴 사람을 다시 눌러도 안내창만 뜨고
+        두 번 담기지 않는다.
+        """
         if self._automation_is_running():
             messagebox.showwarning('실행 중입니다', '자동 선택이 끝난 뒤에 추가해 주세요.')
             return
@@ -4709,12 +4770,24 @@ class App:
             return
         snapshot, why = self._read_messenger_selected(expected_window=window) if window else (None, '')
         if snapshot is None:
+            if retry_unread:
+                self._start(candidates)
+                return
             self._mark_compare_result(reconcile.MessengerCompare(pending=candidates))
             messagebox.showwarning('목록 다시 읽기 필요', why or '[소통메신저와 비교] 를 다시 눌러 주세요.')
             return
         current = reconcile.compare_with_messenger(candidates, snapshot)
         self._mark_compare_result(current)
         if not current.complete:
+            if retry_unread:
+                # 담긴 것으로 확인된 사람, 이름만 맞아 사람이 봐야 하는 사람은 빼고 돌린다
+                settled = {id(item) for item in (*current.inside, *current.name_only, *current.no_name)}
+                rest = [item for item in candidates if id(item) not in settled]
+                if rest:
+                    self._start(rest, expected_window=window)
+                else:
+                    messagebox.showinfo('알림', '다시 시도할 사람이 모두 담겨 있습니다.')
+                return
             messagebox.showwarning('목록 읽기 미완료',
                                    '소통메신저 목록 전체를 읽은 뒤 추가할 사람을 다시 확인해 주세요.')
             return
@@ -5008,6 +5081,7 @@ class App:
         total = len(run_items)
         no_result_streak = 0
         halted = False
+        self._known_selected = None
 
         for idx, item in enumerate(run_items):
             if self.stop_flag.is_set():
@@ -5045,7 +5119,13 @@ class App:
                 else:
                     no_result_streak = 0
 
-                before_add = self._run_on_ui(self._read_add_observation)
+                # 앞사람을 담은 뒤 읽어 둔 [선택된 사용자] 가 있으면 다시 읽지 않는다 (한 사람에 1~2초 줄어든다).
+                # 그사이 사람이 목록을 바꿨으면 담은 뒤 목록이 맞지 않아 '확인 필요' 로 남을 뿐,
+                # 잘못 '담김' 이 되지는 않는다.
+                before_add = self._known_selected
+                self._known_selected = None
+                if before_add is None:
+                    before_add = self._run_on_ui(self._read_add_observation)
                 many = None
                 if not manual and no_result is None:
                     many = self._run_on_ui(lambda: self._read_search_count(name, org))
@@ -5053,7 +5133,7 @@ class App:
                     # 못 읽어도 결과가 떴으면 담으므로 오래 붙잡지 않는다 (한 사람이 느려진다).
                     retry_until = time.monotonic() + 1.0
                     while (many in (None, 0) and time.monotonic() < retry_until
-                           and not self.stop_flag.wait(0.3)):
+                           and not self.stop_flag.wait(0.12)):
                         many = self._run_on_ui(lambda: self._read_search_count(name, org))
                     if many == 0:
                         # '검색 결과(0명)' 이 결과 칸에 그려지면 화면이 바뀌어 결과가 뜬 것처럼 보인다.
@@ -5176,31 +5256,65 @@ class App:
                         self._log('     창이 가려져 있어 이 분은 건너뛰고 이어 갑니다. 끝난 뒤 확인해 주세요.\n')
 
             self._update_progress(idx + 1, total)
-            time.sleep(0.1)
 
+        self._known_selected = None
         stopped = self.stop_flag.is_set() or halted
         self.root.after(0, lambda: self._done(ok, fail, stopped, run_items))
+
+    # 누른 뒤 소통메신저가 알아챌 틈(초). 예전에는 pyautogui 가 동작마다 0.3초씩 쉬어서
+    # 검색 한 번에 1초 넘게, 담기 한 번에 0.6초가 그냥 지나갔다. 이제 필요한 곳에서만 짧게 쉰다.
+    CLICK_SETTLE = 0.08
+    KEY_SETTLE = 0.04
+
+    def _click(self, x, y):
+        """한 번 누른다. 모니터가 여럿이어도 같은 좌표로 누르고, 쉬는 시간을 붙이지 않는다.
+
+        화면 모서리로 마우스를 밀어 긴급 중지하는 것은 그대로 받는다.
+        """
+        fail_safe = getattr(pyautogui, 'failSafeCheck', None)
+        if callable(fail_safe):
+            fail_safe()
+        if not screen.click(x, y):
+            pyautogui.click(x, y, _pause=False)
+
+    def _move_mouse(self, x, y):
+        """마우스만 옮긴다. 주 모니터 왼쪽(좌표가 음수)의 모니터로도 옮긴다."""
+        if not screen.move(x, y):
+            pyautogui.moveTo(x, y)
+
+    @staticmethod
+    def _near_fail_safe(pos) -> bool:
+        """마우스가 긴급 중지 자리(주 모니터 네 모서리)에 있는가.
+
+        예전에는 x 나 y 가 2 이하면 모서리로 봤다. 주 모니터 왼쪽에 모니터를 두면 x 가 음수라
+        그 모니터 어디에 마우스가 있어도 모서리로 잘못 봤다.
+        """
+        points = getattr(pyautogui, 'FAILSAFE_POINTS', None) or [(0, 0)]
+        return any(abs(pos[0] - x) <= 2 and abs(pos[1] - y) <= 2 for x, y in points)
 
     def _do_search(self, search_str: str):
         x = self.config.data['search_field_x']
         y = self.config.data['search_field_y']
         if x is None or y is None:
             raise RuntimeError('좌표 오류: 검색 입력창 위치 미설정')
-        delay = self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT) * 0.3
+        # 대기 시간을 늘린 사람(느린 컴퓨터)은 입력도 조금 더 천천히 한다
+        delay = self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT) or SEARCH_DELAY_DEFAULT
+        settle = min(0.3, max(self.CLICK_SETTLE, delay * 0.3))
         self._check_click_target((x, y))
-        pyautogui.click(x, y)
-        time.sleep(delay)
+        self._click(x, y)
+        time.sleep(settle)
         self._check_click_target((x, y))
         window = self._run_dialog_hwnd
         if window is not None and self._win32gui().GetForegroundWindow() != window:
             raise RuntimeError('좌표 오류: 소통메신저 검색창에 입력할 수 없습니다')
-        pyautogui.hotkey('ctrl', 'a')
+        pyautogui.hotkey('ctrl', 'a', _pause=False)
         pyperclip.copy(search_str)
-        pyautogui.hotkey('ctrl', 'v')
-        time.sleep(delay)
+        time.sleep(self.KEY_SETTLE)
+        pyautogui.hotkey('ctrl', 'v', _pause=False)
+        time.sleep(settle)
         if window is not None and self._win32gui().GetForegroundWindow() != window:
             raise RuntimeError('좌표 오류: 소통메신저 검색창에서 입력이 끊겼습니다')
-        pyautogui.press('enter')
+        pyautogui.press('enter', _pause=False)
 
     def _click_add_once(self, popup_wait: float = POPUP_WAIT_ADD, still_matches=None) -> str:
         """결과 첫 줄과 선택 버튼을 한 번 누른다.
@@ -5217,15 +5331,17 @@ class App:
         if None in (rx, ry, ax, ay):
             raise RuntimeError('좌표 오류: 결과 또는 선택 버튼 위치 미설정')
         self._check_click_target((rx, ry))
-        pyautogui.click(rx, ry)
-        time.sleep(0.15)
+        self._click(rx, ry)
+        time.sleep(self.CLICK_SETTLE)
         before = self._snapshot_dialogs()
+        # 안내창이 늦게 뜨면 _wait_for_added 가 이것과 견줘 마저 알아챈다
+        self._dialogs_before_add = before
         if self.stop_flag.is_set():
             return 'stopped'
         if still_matches is not None and not still_matches():
             return 'changed'
         self._check_click_target((ax, ay))
-        pyautogui.click(ax, ay)
+        self._click(ax, ay)
         appeared = self._wait_for_dialog(before, popup_wait)
         if not appeared:
             return 'clicked'
@@ -5261,22 +5377,35 @@ class App:
         names = [reconcile.person_name_from_row(row) for row in rows]
         return Counter(names) if all(names) else None
 
-    def _wait_for_added(self, name, before):
+    def _wait_for_added(self, name, before, watch_popup=False):
+        """[선택된 사용자] 에 그 이름이 하나 늘 때까지 다시 읽는다.
+
+        watch_popup 이면 그사이 늦게 뜬 안내창도 본다. 예전에는 누를 때마다 안내창을 0.5초씩
+        무조건 기다렸다. 안내창은 드물게 뜨므로 짧게만 기다리고, 목록을 읽는 동안 마저 살핀다.
+        """
         if before is None:
             return 'unreadable'
         expected = before + Counter({name: 1})
         # 한 번 읽는 데 2초 넘게 걸릴 수 있으니, 두세 번은 다시 읽을 만큼 기다린다
         deadline = time.monotonic() + 6.0
         readable = False
+        dialogs_before = getattr(self, '_dialogs_before_add', None) if watch_popup else None
         while not self.stop_flag.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             after = self._run_on_ui(self._read_add_observation, timeout=remaining)
             if after == expected:
+                self._known_selected = after
                 return 'ok'
             readable |= after is not None
-            self.stop_flag.wait(min(0.15, remaining))
+            if dialogs_before is not None:
+                appeared = self._new_owned_dialogs(dialogs_before)
+                if appeared:
+                    if self._is_duplicate_popup(appeared) and self._close_dialogs(appeared):
+                        return 'duplicate'
+                    return 'unconfirmed'
+            self.stop_flag.wait(min(0.1, remaining))
         if self.stop_flag.is_set():
             return 'stopped'
         return 'unconfirmed' if readable else 'unreadable'
@@ -5285,16 +5414,19 @@ class App:
         if self.stop_flag.is_set():
             return 'stopped'
         check = (lambda: self._run_on_ui(lambda: self._read_search_count(name, org)) == 1) if verify else None
-        result = self._click_add_once(POPUP_WAIT_ADD, still_matches=check)
+        result = self._click_add_once(POPUP_WAIT_FAST, still_matches=check)
+        if result == 'clicked':
+            result = self._wait_for_added(name, before, watch_popup=True)
         if result == 'duplicate':
             # '이미 선택된 사용자' 안내창만 믿지 않는다. 늦게 온 앞 검색 결과를 눌러도
             # 이 안내창이 뜬다. 누르기 전 목록에 그 이름이 있었을 때만 원래 있던 사람으로 본다.
             if before is None:
                 return 'unreadable'
-            return 'duplicate' if before.get(name, 0) >= 1 else 'unconfirmed'
-        if result != 'clicked':
-            return result
-        return self._wait_for_added(name, before)
+            if before.get(name, 0) >= 1:
+                self._known_selected = before
+                return 'duplicate'
+            return 'unconfirmed'
+        return result
 
     _win32gui_warned = False
 
@@ -5365,24 +5497,29 @@ class App:
         안 됐다고 표시된다.
         """
         deadline = time.monotonic() + timeout
-        window = self._run_dialog_hwnd
-        gui = self._win32gui() if window is not None else None
         while True:
-            appeared = self._snapshot_dialogs() - before
-            if gui is not None:
-                owned = set()
-                for hwnd in appeared:
-                    try:
-                        if gui.GetWindow(hwnd, 4) == window:  # GW_OWNER
-                            owned.add(hwnd)
-                    except Exception:
-                        continue
-                appeared = owned
+            appeared = self._new_owned_dialogs(before)
             if appeared:
                 return appeared
             if time.monotonic() >= deadline:
                 return set()
-            time.sleep(0.1)
+            time.sleep(0.05)
+
+    def _new_owned_dialogs(self, before: set) -> set:
+        """before 뒤로 새로 뜬 창. 자동 선택 중이면 [사용자 선택] 창이 띄운 것만."""
+        appeared = self._snapshot_dialogs() - before
+        window = self._run_dialog_hwnd
+        gui = self._win32gui() if window is not None else None
+        if gui is None:
+            return appeared
+        owned = set()
+        for hwnd in appeared:
+            try:
+                if gui.GetWindow(hwnd, 4) == window:  # GW_OWNER
+                    owned.add(hwnd)
+            except Exception:
+                continue
+        return owned
 
     def _recover_after_error(self) -> str:
         """자동 선택 중 오류가 난 뒤 [사용자 선택] 창을 다시 쓸 수 있게 한다.
@@ -5457,40 +5594,50 @@ class App:
             return None
         return int(width), int(height)
 
+    def _monitor_rects(self, fallback=True) -> list:
+        """모니터마다 (왼, 위, 오른, 아래). 못 구하면 주 모니터 하나로 본다 (fallback=False 면 빈 목록)."""
+        rects = screen.monitor_rects()
+        if rects or not fallback:
+            return rects
+        size = self._screen_size()
+        return [(0, 0, size[0], size[1])] if size else []
+
     def _result_region(self) -> tuple:
         """결과 첫 줄을 가로로 넓게 덮는 화면 영역 (left, top, 너비, 높이).
 
-        화면을 읽는 기능은 주 모니터만 볼 수 있다. 보조 모니터에 잡아 둔
-        좌표를 주 모니터 안으로 끌어와 보면, 엉뚱한 자리를 결과라고 판단한다.
-        그럴 때는 조용히 넘어가지 않고 사유를 남긴다.
+        모니터가 여럿이면 결과 첫 줄이 있는 모니터 안에서만 읽는다. 이웃 모니터나
+        모니터 사이 빈 곳까지 읽으면 엉뚱한 자리를 결과라고 판단한다.
+        어느 모니터에도 없는 좌표(모니터를 뺐거나 옮겼을 때)는 조용히 넘어가지 않고 사유를 남긴다.
         """
         x = self.config.data.get('result_first_x')
         y = self.config.data.get('result_first_y')
         if x is None or y is None:
             raise RuntimeError('좌표 오류: 결과 위치 미설정')
         x, y = int(x), int(y)
-        left = x - RESULT_SCAN_WIDTH // 2
-        top = y - RESULT_SCAN_HEIGHT // 2
-        size = self._screen_size()
-        if size:
-            screen_w, screen_h = size
-            if not (0 <= x < screen_w and 0 <= y < screen_h):
-                raise RuntimeError(
-                    f'좌표 오류: 결과 위치({x}, {y})가 주 모니터'
-                    f'({screen_w}×{screen_h}) 밖입니다. 소통메신저를 주 모니터로 '
-                    f'옮기고 위치를 다시 캡처해 주세요'
-                )
-            left = min(max(0, left), max(0, screen_w - RESULT_SCAN_WIDTH))
-            top = min(max(0, top), max(0, screen_h - RESULT_SCAN_HEIGHT))
-        else:
-            left, top = max(0, left), max(0, top)
-        return left, top, RESULT_SCAN_WIDTH, RESULT_SCAN_HEIGHT
+        monitors = self._monitor_rects()
+        if not monitors:
+            return (max(0, x - RESULT_SCAN_WIDTH // 2), max(0, y - RESULT_SCAN_HEIGHT // 2),
+                    RESULT_SCAN_WIDTH, RESULT_SCAN_HEIGHT)
+        monitor = screen.monitor_at(x, y, monitors)
+        if monitor is None:
+            raise RuntimeError(
+                f'좌표 오류: 결과 위치({x}, {y})가 어느 모니터에도 없습니다. 모니터를 빼거나 '
+                f'옮겼다면 [위치 설정]에서 위치를 다시 캡처해 주세요'
+            )
+        return screen.clamp_region(x, y, RESULT_SCAN_WIDTH, RESULT_SCAN_HEIGHT, monitor)
+
+    def _grab_region(self, left, top, width, height):
+        """그 영역의 화면. 모든 모니터를 읽는 방법을 먼저 쓰고, 안 되면 pyautogui 로 읽는다."""
+        shot = screen.grab(left, top, width, height)
+        if shot is None:
+            shot = pyautogui.screenshot(region=(left, top, width, height))
+        return shot
 
     def _result_pixels(self):
         """결과 첫 줄 영역의 픽셀과 크기. 화면을 못 읽으면 None."""
         left, top, width, height = self._result_region()
         try:
-            shot = pyautogui.screenshot(region=(left, top, width, height))
+            shot = self._grab_region(left, top, width, height)
             width, height = shot.size
             pixels = tuple(shot.convert('RGB').getdata())
         except Exception as exc:
@@ -5518,7 +5665,9 @@ class App:
         if x is None or y is None:
             raise RuntimeError('좌표 오류: 결과 위치 미설정')
         try:
-            r, g, b = pyautogui.pixel(x, y)[:3]
+            shot = screen.grab(int(x), int(y), 1, 1)
+            r, g, b = (shot.convert('RGB').getpixel((0, 0)) if shot is not None
+                       else pyautogui.pixel(x, y))[:3]
             # 결과 없으면 배경이 흰색(240+) → 결과 있으면 텍스트로 인해 더 어두움
             return not (r > 240 and g > 240 and b > 240)
         except Exception as exc:
@@ -5609,7 +5758,8 @@ class App:
                     state = 'empty'
             if time.monotonic() >= deadline:
                 return 'empty' if counted == 0 else state
-            time.sleep(0.15)
+            # 결과 칸만 작게 읽으므로 자주 봐도 된다. 결과가 뜨자마자 다음으로 넘어간다.
+            time.sleep(0.05)
 
     def _show_continue(self, name: str):
         if self.stop_flag.is_set():
@@ -5710,8 +5860,9 @@ class App:
             f'{head} 확인이 필요한 사람이 {len(missed)}명입니다. '
             f'[결과 보기]로 언제든 다시 볼 수 있습니다.\n\n'
             + '\n\n'.join(parts) +
-            '\n\n검색 결과가 없던 분은 소통메신저에서 직접 찾아 담거나, [명단 입력]에서 소속과 이름을 고친 뒤 '
-            '[실패 항목만 다시 실행]을 누르세요. 담겼는지 확인 못 한 분은 [선택된 사용자]에서 확인해 주세요. '
+            '\n\n[빠진 사람만 다시 시도]를 누르면 검색 결과가 없던 분, 담겼는지 확인 못 한 분, 오류로 건너뛴 분만 '
+            '다시 찾아 담습니다. 이미 담긴 분은 소통메신저가 알려 주므로 두 번 담기지 않습니다. '
+            '검색 결과가 계속 없으면 [명단 입력]에서 소속과 이름을 고친 뒤 다시 시도해 주세요. '
             '동명이인이 있는 분은 소통메신저에서 소속을 보고 맞는 분을 직접 골라 담아 주세요.')
         return missed
 
