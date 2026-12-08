@@ -39,6 +39,7 @@ RESULT_SCAN_HEIGHT = 13       # 세로 높이(px)
 RESULT_BACKGROUND_MIN = 235   # 세 채널이 모두 이 값 이상이면 빈 배경으로 본다
 RESULT_MIN_COLUMNS = 4        # 글자가 있다고 볼 최소 세로 열 수
 RESULT_WAIT_MIN = 1.5         # 결과가 늦게 떠도 최소 이만큼은 기다린다(초)
+STALE_COUNT_WAIT = 3.0        # 앞 검색의 '검색 결과(N명)' 이 남아 있을 때 새 수를 기다리는 시간(초)
 
 
 def _is_background(pixel) -> bool:

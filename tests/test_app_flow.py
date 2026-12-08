@@ -1687,6 +1687,137 @@ class AppFlowTest(unittest.TestCase):
             self.app.names_list = []
         return item, asked, clicked
 
+    def _search_area(self, count, row_name):
+        return [{'id': 0, 'parent': -1, 'type': 50033, 'rect': (0, 60, 340, 400), 'name': '', 'offscreen': False},
+                {'id': 1, 'parent': 0, 'type': 50020, 'rect': (10, 70, 200, 90),
+                 'name': f'검색 결과({count}명)', 'offscreen': False},
+                {'id': 2, 'parent': 0, 'type': 50007, 'rect': (0, 100, 300, 145), 'name': '', 'offscreen': False},
+                {'id': 3, 'parent': 2, 'type': 50020, 'rect': (10, 102, 120, 120),
+                 'name': f'{row_name} [교사]', 'offscreen': False},
+                {'id': 4, 'parent': 2, 'type': 50020, 'rect': (10, 121, 160, 144),
+                 'name': '죽리초등학교', 'offscreen': False}]
+
+    def _count_from_area(self, area, name):
+        gui, _sent = self._fake_messenger(list_class='Chrome_RenderWidgetHostHWND')
+        keys = ('result_first_x', 'result_first_y')
+        saved = {k: self.app.config.data.get(k) for k in keys}
+        self.app.config.data.update(result_first_x=150, result_first_y=115)
+        self.app._stale_search_count = None
+        try:
+            with patch.object(self.app, '_win32gui', return_value=gui), \
+                    patch.object(self.app, '_snapshot_dialogs', return_value={10, 20}), \
+                    patch.object(self.app, '_uia', return_value=(object(), '')), \
+                    patch.object(self.app, '_search_area_nodes', return_value=area):
+                return self.app._read_search_count(name, '죽리초등학교')
+        finally:
+            self.app.config.data.update(saved)
+
+    def test_same_name_count_left_from_the_previous_search_is_not_trusted(self):
+        """앞사람(동명이인)의 '검색 결과(3명)' 이 남아 있으면 다음 사람을 동명이인으로 보지 않는다."""
+        self.assertIsNone(self._count_from_area(self._search_area(3, '김민혁'), '이수진'))
+        self.assertEqual(self.app._stale_search_count, 3)
+        self.assertEqual(self._count_from_area(self._search_area(3, '김민혁'), '김민혁'), 3)
+        self.assertIsNone(self.app._stale_search_count)
+
+    def test_people_after_a_same_name_person_are_still_added(self):
+        """동명이인 다음 사람은 남아 있던 수 대신 새로 뜬 수를 기다렸다가 담는다."""
+        app = self.app
+
+        def stale_then_fresh(counts):
+            reads = iter(counts)
+
+            def read(*_a, **_k):
+                value = next(reads, 1)
+                if value == 'stale':
+                    app._stale_search_count = 3
+                    return None
+                return value
+            return read
+
+        m = self.app_module
+        item = {'org': '죽리초등학교', 'name': '김민혁'}
+        app.names_list = [item]
+        app.stop_flag.clear()
+        try:
+            with patch.dict(app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
+                    patch.object(app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(m.time, 'sleep'), \
+                    patch.object(m.time, 'monotonic', side_effect=itertools.count(0, 0.5)), \
+                    patch.object(app, '_result_pixels', return_value=None), \
+                    patch.object(app, '_do_search'), \
+                    patch.object(app, '_wait_for_result', return_value='new'), \
+                    patch.object(app, '_read_add_observation', return_value=m.Counter()), \
+                    patch.object(app, '_read_search_count',
+                                 side_effect=stale_then_fresh(['stale', 'stale', 'stale', 1])), \
+                    patch.object(app.stop_flag, 'wait', return_value=False), \
+                    patch.object(app, '_do_select', return_value='ok') as clicked, \
+                    patch.object(app, '_log'), \
+                    patch.object(app, '_done'):
+                app._worker((item,))
+        finally:
+            app.names_list = []
+        clicked.assert_called_once()
+        self.assertTrue(clicked.call_args.kwargs['verify'])
+        self.assertTrue(item.get('added'))
+
+    def test_count_that_stays_stale_is_not_clicked(self):
+        """끝까지 앞 검색의 수만 보이면 누르지 않고 끝난 뒤 알린다."""
+        from automation import FAIL_SEARCH_STALE
+        m = self.app_module
+        app = self.app
+        item = {'org': '죽리초등학교', 'name': '김민혁'}
+        app.names_list = [item]
+        app.stop_flag.clear()
+
+        def stale(*_a, **_k):
+            app._stale_search_count = 3
+            return None
+        try:
+            with patch.dict(app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
+                    patch.object(app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(m.time, 'sleep'), \
+                    patch.object(m.time, 'monotonic', side_effect=itertools.count(0, 0.5)), \
+                    patch.object(app, '_result_pixels', return_value=None), \
+                    patch.object(app, '_do_search'), \
+                    patch.object(app, '_wait_for_result', return_value='new'), \
+                    patch.object(app, '_read_add_observation', return_value=m.Counter()), \
+                    patch.object(app, '_read_search_count', side_effect=stale), \
+                    patch.object(app.stop_flag, 'wait', return_value=False), \
+                    patch.object(app, '_do_select', return_value='ok') as clicked, \
+                    patch.object(app, '_log'), \
+                    patch.object(app, '_done'):
+                app._worker((item,))
+        finally:
+            app.names_list = []
+        clicked.assert_not_called()
+        self.assertEqual(item.get('failure_reason'), FAIL_SEARCH_STALE)
+
+    def test_selected_list_is_read_before_searching(self):
+        """[선택된 사용자] 는 검색하기 전에 읽는다 (검색 결과가 그려진 뒤에 읽으면 느리다)."""
+        m = self.app_module
+        app = self.app
+        item = {'org': '죽리초등학교', 'name': '김민혁'}
+        app.names_list = [item]
+        app.stop_flag.clear()
+        order = []
+        try:
+            with patch.dict(app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
+                    patch.object(app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(m.time, 'sleep'), \
+                    patch.object(app, '_result_pixels', return_value=None), \
+                    patch.object(app, '_do_search', side_effect=lambda *_: order.append('search')), \
+                    patch.object(app, '_wait_for_result', return_value='new'), \
+                    patch.object(app, '_read_add_observation',
+                                 side_effect=lambda: order.append('read') or m.Counter()), \
+                    patch.object(app, '_read_search_count', return_value=1), \
+                    patch.object(app, '_do_select', return_value='ok'), \
+                    patch.object(app, '_log'), \
+                    patch.object(app, '_done'):
+                app._worker((item,))
+        finally:
+            app.names_list = []
+        self.assertEqual(order, ['read', 'search'])
+
     def test_result_that_cannot_be_counted_is_still_added_automatically(self):
         """결과가 떴으면 수를 못 읽어도 묻지 않고 첫 줄을 담는다."""
         item, asked, clicked = self._run_with('new', [None, None, None, None, None])

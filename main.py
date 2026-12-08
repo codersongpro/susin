@@ -67,6 +67,7 @@ from automation import (
     RESULT_SCAN_HEIGHT,
     RESULT_SCAN_WIDTH,
     RESULT_WAIT_MIN,
+    STALE_COUNT_WAIT,
     failure_reason_from_error,
     looks_like_duplicate_popup,
     looks_like_result,
@@ -1521,6 +1522,7 @@ class App:
         self._refresh_calib_labels()
         self._check_deps()
         self._check_for_update_async()
+        self._prepare_uia_async()
 
     # ── 테마 (Material 3 글래스) ───────────────
     def _apply_theme(self):
@@ -4267,7 +4269,7 @@ class App:
             import comtypes.client
             if threading.current_thread() is not threading.main_thread():
                 comtypes.CoInitialize()
-            comtypes.client.GetModule('UIAutomationCore.dll')
+            self._prepare_uia_module()
             from comtypes.gen import UIAutomationClient as client
             uia = comtypes.client.CreateObject(
                 client.CUIAutomation, interface=client.IUIAutomation)
@@ -4276,6 +4278,45 @@ class App:
         except Exception as exc:
             logging.info('UI 자동화를 쓸 수 없습니다: %s', exc)
             return None, str(exc)
+
+    _stale_search_count = None
+    _uia_module_lock = threading.Lock()
+    _uia_module_ready = False
+
+    @classmethod
+    def _prepare_uia_module(cls):
+        """화면 읽어 주기 형식 정보(UIAutomationCore)를 한 번만 만든다.
+
+        exe 로 돌리면 처음 한 번 이것을 만드는 데 몇 초가 걸려, 첫 사람을 검색하고 담을 때
+        자동 선택이 한참 멈춘 것처럼 보였다. 앱을 켤 때 뒤에서 미리 만들어 둔다.
+        두 스레드가 함께 만들면 파일이 엉키므로 잠금 안에서 만든다.
+        """
+        if cls._uia_module_ready:
+            return
+        with cls._uia_module_lock:
+            if cls._uia_module_ready:
+                return
+            import comtypes.client
+            comtypes.client.GetModule('UIAutomationCore.dll')
+            cls._uia_module_ready = True
+
+    def _prepare_uia_async(self):
+        """앱을 켤 때 화면 읽어 주기를 뒤에서 미리 준비한다 (Windows 에서만)."""
+        if sys.platform != 'win32':
+            return
+
+        def work():
+            try:
+                import comtypes
+                comtypes.CoInitialize()
+                try:
+                    App._prepare_uia_module()
+                finally:
+                    comtypes.CoUninitialize()
+            except Exception as exc:
+                logging.info('화면 읽어 주기 미리 준비 실패: %s', exc)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _uia_nodes(self, uia, hwnd, limit: int = 6000, min_x=None, *,
                    include_set_metadata=False, max_seconds=None, root=None,
@@ -4392,12 +4433,24 @@ class App:
         count = search_count_in(visible, SEARCH_COUNT_RE)
         if count is None:
             self._note_search_check("'검색 결과(N명)' 글을 찾지 못함")
-        if count != 1 or expected_name is None:
+        if count is None or count == 0 or expected_name is None:
             return count
         if x is None:
+            if count >= 2:
+                return count
             self._note_search_check('결과 첫 줄 위치가 없음')
             return None
         split_x = point[0] if point else x + RESULT_SCAN_WIDTH
+        if count >= 2:
+            # 동명이인 뒤로 사람들이 줄줄이 건너뛰어지던 문제: 새 검색 결과가 그려지기 전에 읽으면
+            # 앞사람(동명이인)의 '검색 결과(N명)' 이 그대로 남아 있다. 그 수를 믿으면 다음 사람도
+            # 동명이인으로 보고 건너뛰고, 그사이 다음 검색이 또 겹쳐 끝까지 검색만 했다.
+            # 결과 첫 줄 이름이 이번 사람일 때만 그 수를 믿는다 (동명이인이라 소속은 보지 않는다).
+            if search_row_matches(visible, (x, y), split_x, expected_name):
+                return count
+            self._note_search_check('결과 수가 앞 검색의 것으로 보임 (첫 줄 이름이 다름)')
+            self._stale_search_count = count
+            return None
         # A visible count of one may still describe the previous search. Check the
         # name in the visible result row before using its saved click position.
         affiliations = {expected_org, abbreviate_school(expected_org)} if expected_org else ()
@@ -5097,6 +5150,19 @@ class App:
 
             self._log(f'{prefix}{search_str}  ... ')
             try:
+                # 앞사람을 담은 뒤 읽어 둔 [선택된 사용자] 가 있으면 다시 읽지 않는다 (한 사람에 1~2초 줄어든다).
+                # 그사이 사람이 목록을 바꿨으면 담은 뒤 목록이 맞지 않아 '확인 필요' 로 남을 뿐,
+                # 잘못 '담김' 이 되지는 않는다.
+                # 검색하기 전에 읽는다. 검색 결과가 그려진 뒤에는 읽을 것이 많아 느리고, 첫 사람은
+                # 이 읽기가 소통메신저 화면 읽어 주기를 깨우는 몫까지 해서 검색 뒤 기다림이 짧아진다.
+                before_add = self._known_selected
+                self._known_selected = None
+                if before_add is None:
+                    before_add = self._run_on_ui(self._read_add_observation)
+                    if before_add is None and idx == 0 and not self.stop_flag.is_set():
+                        # 소통메신저는 처음 읽힐 때에야 화면 내용을 내준다. 한 번만 다시 읽는다.
+                        before_add = self._run_on_ui(self._read_add_observation)
+
                 # 검색 전 결과 영역을 기억해 둔다. 앞사람의 결과가 남아 있는
                 # 사이에 눌러 엉뚱한 사람이 들어가는 일을 막는다.
                 before = self._result_pixels()
@@ -5122,22 +5188,25 @@ class App:
                 else:
                     no_result_streak = 0
 
-                # 앞사람을 담은 뒤 읽어 둔 [선택된 사용자] 가 있으면 다시 읽지 않는다 (한 사람에 1~2초 줄어든다).
-                # 그사이 사람이 목록을 바꿨으면 담은 뒤 목록이 맞지 않아 '확인 필요' 로 남을 뿐,
-                # 잘못 '담김' 이 되지는 않는다.
-                before_add = self._known_selected
-                self._known_selected = None
-                if before_add is None:
-                    before_add = self._run_on_ui(self._read_add_observation)
                 many = None
                 if not manual and no_result is None:
+                    self._stale_search_count = None
+                    started = time.monotonic()
                     many = self._run_on_ui(lambda: self._read_search_count(name, org))
                     # 소통메신저가 검색 결과를 늦게 그리면 화면 읽어 주기도 한 박자 늦다.
                     # 못 읽어도 결과가 떴으면 담으므로 오래 붙잡지 않는다 (한 사람이 느려진다).
-                    retry_until = time.monotonic() + 1.0
-                    while (many in (None, 0) and time.monotonic() < retry_until
-                           and not self.stop_flag.wait(0.12)):
+                    # 다만 앞 검색의 '검색 결과(N명)' 이 남아 있으면 새 수가 나올 때까지 더 기다린다.
+                    retry_until = started + 1.0
+                    while many in (None, 0) and not self.stop_flag.is_set():
+                        if self._stale_search_count:
+                            retry_until = max(retry_until, started + STALE_COUNT_WAIT)
+                        if time.monotonic() >= retry_until or self.stop_flag.wait(0.12):
+                            break
                         many = self._run_on_ui(lambda: self._read_search_count(name, org))
+                    if many is None and self._stale_search_count:
+                        # 끝까지 앞 검색의 수만 보였다. 이 사람의 결과인지 모르므로 누르지 않는다
+                        # (끝난 뒤 목록에 나오고 [빠진 사람만 다시 시도] 로 다시 찾는다).
+                        no_result = FAIL_SEARCH_STALE
                     if many == 0:
                         # '검색 결과(0명)' 이 결과 칸에 그려지면 화면이 바뀌어 결과가 뜬 것처럼 보인다.
                         # 그대로 첫 줄을 누르면 아무도 안 담겨 자동 선택이 멈췄다. 결과 없음으로 본다.
