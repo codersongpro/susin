@@ -78,8 +78,12 @@ from sotong_parser import (
     AUTO_GRADES,
     GRADE_AMBIGUOUS,
     abbreviate_school,
+    lookup_org_graded,
     parse_input,
     parse_orgs,
+    parse_people,
+    resolve_person_org,
+    search_official_orgs,
 )
 from ui_helpers import format_item_label
 import ui_kit as ui
@@ -2929,10 +2933,29 @@ class App:
         if summary is None or button is None:
             return
         if not self.is_edufine():
-            if card is not None:
-                card.grid_remove()
-            button.config(state='disabled')
+            # 소통픽: 짐작으로 찾은 소속은 확정하지 않고 사람이 고르게 한다 (수신픽과 같은 규칙)
+            review = [item for item in self.names_list if item.get('org_review')]
+            button.config(text='확인 필요 소속 일괄 수정', state='normal' if review else 'disabled')
+            if review:
+                button.pack(side='left', padx=3)
+                shown = ', '.join(f"{item.get('org_raw', '')} {item.get('name', '')}"
+                                  for item in review[:5])
+                more = f' 외 {len(review) - 5}명' if len(review) > 5 else ''
+                if card is not None:
+                    card.set_tone('warn')
+                    card.grid()
+                summary.config(
+                    text=f'소속 확인 필요 {len(review)}명: {shown}{more}\n'
+                         '적힌 소속이 사전에 정확히 없어 비슷한 기관을 찾았습니다. '
+                         '[확인 필요 소속 일괄 수정]에서 맞는 기관을 골라 주세요.',
+                    bg=card.fill if card else PANEL_BG, fg=COLORS['on_warn_container'])
+            else:
+                button.pack_forget()
+                summary.config(text='')
+                if card is not None:
+                    card.grid_remove()
             return
+        button.config(text='확인 필요 기관 일괄 수정')
 
         review = [item for item in self.names_list if self._org_needs_review(item)]
         button.config(state='normal' if review else 'disabled')
@@ -3069,16 +3092,52 @@ class App:
         self._after_list_edit()
         return True
 
+    @staticmethod
+    def _person_item(org: str, name: str, raw: str = '') -> dict:
+        """소통픽 명단 한 줄. 소속은 수신픽과 같은 규칙으로 정식 기관명에 맞춘다.
+
+        정확 일치, 약칭, 접두어로 찾은 것만 저절로 바꾼다. 편집거리로 짐작한 것은 적힌
+        그대로 두고 org_review 로 표시해 사람이 후보에서 고르게 한다 (청주와 충주는 한 글자 차이다).
+        """
+        org = (org or '').replace(' ', '')
+        item = {'org': org, 'name': name}
+        if raw:
+            found = resolve_person_org(raw, org)
+            item['org'] = found['org'].replace(' ', '')
+            if found['review']:
+                item.update(org_review=True, org_raw=raw, org_candidates=found['candidates'])
+        return item
+
+    def _needs_review(self, item: dict) -> bool:
+        """지금 도구에서 사람이 확인해야 하는 항목인가 (수신픽은 기관, 소통픽은 소속)."""
+        if self.is_edufine():
+            return self._org_needs_review(item)
+        return bool(item.get('org_review'))
+
+    def _confirm_person_org(self, item: dict, official: str) -> bool:
+        """소통픽: 고른 정식 기관명으로 소속을 확정한다. 사전에 정확히 있는 이름만 받는다."""
+        name, grade = lookup_org_graded((official or '').strip(), allow_fuzzy=False)
+        if grade not in AUTO_GRADES:
+            return False
+        item['org'] = name.replace(' ', '')
+        for key in ('org_review', 'org_raw', 'org_candidates', 'failure_reason', 'same_name_count'):
+            item.pop(key, None)
+        self._rebuild_parsed_list()
+        self._after_list_edit()
+        return True
+
     def _open_bulk_org_editor(self):
-        """확인 필요 기관을 한 창에서 차례로 확정하거나 제외한다."""
+        """확인 필요 기관(소통픽은 소속)을 한 창에서 차례로 확정하거나 제외한다."""
         if self._block_while_running():
             return
-        if not any(self._org_needs_review(item) for item in self.names_list):
-            messagebox.showinfo('확인 완료', '확인이 필요한 기관이 없습니다.')
+        edufine_on = self.is_edufine()
+        if not any(self._needs_review(item) for item in self.names_list):
+            messagebox.showinfo('확인 완료', '확인이 필요한 기관이 없습니다.' if edufine_on
+                                else '소속을 확인할 사람이 없습니다.')
             return
 
         dlg = tk.Toplevel(self.root)
-        dlg.title('확인 필요 기관 일괄 수정')
+        dlg.title('확인 필요 기관 일괄 수정' if edufine_on else '확인 필요 소속 일괄 수정')
         dlg.geometry(f'{ui.px(900)}x{ui.px(660)}')
         dlg.minsize(ui.px(800), ui.px(600))
         dlg.grab_set()
@@ -3090,16 +3149,20 @@ class App:
 
         tk.Label(
             dlg,
-            text='같은 이름이 여럿이면 신통픽은 아무것도 고르지 않습니다.\n'
-                 '공문이 엉뚱한 곳으로 가지 않도록 직접 골라 주세요.\n'
-                 '1. 왼쪽에서 기관을 하나 고릅니다   2. 오른쪽 목록에서 맞는 기관을 고릅니다\n'
-                 '3. [선택 기관으로 확정] 을 누릅니다',
+            text=('같은 이름이 여럿이면 신통픽은 아무것도 고르지 않습니다.\n'
+                  '공문이 엉뚱한 곳으로 가지 않도록 직접 골라 주세요.\n'
+                  '1. 왼쪽에서 기관을 하나 고릅니다   2. 오른쪽 목록에서 맞는 기관을 고릅니다\n'
+                  '3. [선택 기관으로 확정] 을 누릅니다') if edufine_on else (
+                 '적힌 소속과 비슷한 기관을 찾았지만 신통픽은 저절로 바꾸지 않습니다.\n'
+                 '청주와 충주처럼 한 글자 차이로 다른 학교가 될 수 있어 직접 골라 주세요.\n'
+                 '1. 왼쪽에서 사람을 하나 고릅니다   2. 오른쪽 목록에서 맞는 소속을 고릅니다\n'
+                 '3. [선택 기관으로 확정] 을 누릅니다'),
             bg=COLORS['warn_container'], fg=COLORS['on_warn_container'],
             font=ui.font(9, 'bold'), justify='left', wraplength=ui.px(780),
             anchor='w', padx=14, pady=10
         ).grid(row=0, column=0, columnspan=2, sticky='ew')
 
-        tk.Label(dlg, text='확인 필요 기관', bg=PANEL_BG, fg=COLORS['on_surface_variant'],
+        tk.Label(dlg, text='확인 필요 기관' if edufine_on else '소속 확인이 필요한 사람', bg=PANEL_BG, fg=COLORS['on_surface_variant'],
                  font=ui.font(10, 'bold')).grid(
                      row=1, column=0, sticky='w', padx=12, pady=(10, 4))
         detail_var = tk.StringVar(value='기관을 선택하세요.')
@@ -3151,9 +3214,13 @@ class App:
                 shown = []
                 return
             found = []
-            for candidate in item.get('candidates') or []:
-                found.extend(edufine.search_orgs(self.codes, candidate, limit=20))
-            found.extend(edufine.search_orgs(self.codes, query.get(), limit=200))
+            if edufine_on:
+                for candidate in item.get('candidates') or []:
+                    found.extend(edufine.search_orgs(self.codes, candidate, limit=20))
+                found.extend(edufine.search_orgs(self.codes, query.get(), limit=200))
+            else:
+                found.extend(item.get('org_candidates') or [])
+                found.extend(search_official_orgs(query.get(), limit=200))
             shown = list(dict.fromkeys(found))
             for full in shown:
                 result_box.insert('end', full)
@@ -3169,21 +3236,25 @@ class App:
             _, item = current_pair()
             if item is None:
                 return
-            detail_var.set(f"입력값: {item.get('raw', '')}")
-            query.set(item.get('search') or item.get('org') or item.get('raw', ''))
+            if edufine_on:
+                detail_var.set(f"입력값: {item.get('raw', '')}")
+                query.set(item.get('search') or item.get('org') or item.get('raw', ''))
+            else:
+                detail_var.set(f"입력값: {item.get('org_raw', '')} {item.get('name', '')}")
+                query.set(abbreviate_school(item.get('org_raw', '')))
             refresh_results()
 
         def refresh_pending(select_at=0):
             nonlocal pending_indices
             pending_indices = [
                 i for i, item in enumerate(self.names_list)
-                if self._org_needs_review(item)
+                if self._needs_review(item)
             ]
             pending_box.delete(0, 'end')
             for idx in pending_indices:
                 pending_box.insert('end', self._format_item_label(self.names_list[idx]))
             if not pending_indices:
-                detail_var.set('모든 기관을 확인했습니다.')
+                detail_var.set('모든 기관을 확인했습니다.' if edufine_on else '모든 소속을 확인했습니다.')
                 result_box.delete(0, 'end')
                 hint_var.set('')
                 query.set('')
@@ -3201,7 +3272,10 @@ class App:
                     '기관을 선택하세요', '오른쪽 검색 결과에서 정확한 기관을 선택하세요.',
                     parent=dlg)
                 return
-            self._confirm_org_item(item, shown[selected[0]])
+            if edufine_on:
+                self._confirm_org_item(item, shown[selected[0]])
+            else:
+                self._confirm_person_org(item, shown[selected[0]])
             refresh_pending()
 
         def remove_selected():
@@ -3210,7 +3284,8 @@ class App:
                 return
             if not messagebox.askyesno(
                     '명단에서 제외할까요?',
-                    f"{item.get('raw') or item.get('search', '')}\n\n이 항목을 명단에서 제외합니다.",
+                    f"{item.get('raw') or item.get('search') or self._format_item_label(item)}\n\n"
+                    '이 항목을 명단에서 제외합니다.',
                     parent=dlg):
                 return
             del self.names_list[idx]
@@ -3241,7 +3316,7 @@ class App:
             elif item.get('failure_reason'):
                 self.parsed_list.itemconfig('end', {'bg': COLORS['error_container'],
                                                     'fg': COLORS['on_error_container']})
-            elif self.is_edufine() and self._org_needs_review(item):
+            elif self._needs_review(item):
                 self.parsed_list.itemconfig('end', {'bg': COLORS['warn_container'],
                                                     'fg': COLORS['on_warn_container']})
             elif not item.get('org'):
@@ -3512,10 +3587,10 @@ class App:
             btn = getattr(self, name, None)
             if not btn:
                 continue
+            # 소통픽에서 [확인 필요 소속 일괄 수정] 으로 붙어 있었을 수 있다. 떼고 차례대로 다시 붙인다.
+            btn.pack_forget()
             if edufine_on:
                 btn.pack(side='left', padx=3)
-            else:
-                btn.pack_forget()
 
         self._rebuild_rail(order)
         try:
@@ -3580,34 +3655,35 @@ class App:
         if self.is_edufine():
             return self._parse_orgs()
         raw = self.input_text.get('1.0', 'end')
-        parsed = parse_input(raw)
+        parsed = parse_people(raw)
         self.names_list.clear()
         self.parsed_list.delete(0, 'end')
 
         ok = fail = no_org = 0
         valid = []
         for item in parsed:
-            org = item.get('org', '').replace(' ', '')
             name = item.get('name', '').replace(' ', '')
             if not name:
                 fail += 1
                 continue
-            valid.append({'org': org, 'name': name})
+            valid.append(self._person_item(item.get('org', ''), name, item.get('org_raw', '')))
 
         valid.sort(key=lambda x: x['name'])
 
         warn_items = []
         for entry in valid:
-            org, name = entry['org'], entry['name']
-            if not org:
+            if not entry['org']:
                 no_org += 1
-                warn_items.append(name)
-            self.names_list.append({'org': org, 'name': name})
+                warn_items.append(entry['name'])
+            self.names_list.append(entry)
             ok += 1
         self._rebuild_parsed_list()
 
         color = COLORS['ok'] if ok > 0 else COLORS['error']
         parts = [f'명단 추출 완료: {ok}명']
+        review = sum(1 for entry in valid if entry.get('org_review'))
+        if review:
+            parts[0] += f' (소속 확인 필요 {review}명)'
         if fail:
             parts.append(f'인식실패 {fail}')
         if no_org:
@@ -3675,12 +3751,12 @@ class App:
         else:
             have = {(i.get('org'), i.get('name')) for i in self.names_list}
             fresh = []
-            for item in parse_input(text):
-                org = (item.get('org') or '').replace(' ', '')
+            for item in parse_people(text):
                 name = (item.get('name') or '').replace(' ', '')
-                if name and (org, name) not in have:
-                    fresh.append({'org': org, 'name': name})
-                    have.add((org, name))
+                person = self._person_item(item.get('org', ''), name, item.get('org_raw', ''))
+                if name and (person['org'], name) not in have:
+                    fresh.append(person)
+                    have.add((person['org'], name))
             unit = '명'
         if not fresh:
             self.direct_hint.config(
@@ -3790,6 +3866,11 @@ class App:
             if not new_name:
                 messagebox.showwarning('알림', '이름을 입력하세요.', parent=dlg)
                 return
+            # 사전에 정확히(약칭, 접두어 포함) 있으면 정식 기관명으로 맞춘다.
+            # 없으면 사람이 직접 적은 그대로 둔다 (짐작으로 바꾸지 않는다).
+            official, grade = lookup_org_graded(new_org, allow_fuzzy=False) if new_org else (None, None)
+            if grade in AUTO_GRADES:
+                new_org = official.replace(' ', '')
             self.names_list[idx] = {'org': new_org, 'name': new_name}
             self._rebuild_parsed_list()
             dlg.destroy()
@@ -3987,6 +4068,16 @@ class App:
         if not run_items:
             messagebox.showinfo('알림', '담을 사람이 없습니다.')
             return
+        review = [item for item in run_items if item.get('org_review')]
+        if review:
+            shown = ', '.join(f"{item.get('org_raw', '')} {item.get('name', '')}" for item in review[:5])
+            more = f' 외 {len(review) - 5}명' if len(review) > 5 else ''
+            if not messagebox.askyesno(
+                    '소속을 확인하지 않은 사람이 있습니다',
+                    f'{len(review)}명은 소속이 확정되지 않았습니다.\n\n{shown}{more}\n\n'
+                    '[명단 입력]의 [확인 필요 소속 일괄 수정]에서 맞는 기관을 고를 수 있습니다. '
+                    '이대로 시작하면 이분들은 적힌 소속 그대로 검색합니다. 시작할까요?'):
+                return
         self._run_dialog_hwnd = window
         self._count_hwnd = None
         self.stop_flag.clear()

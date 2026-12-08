@@ -1381,6 +1381,77 @@ class AppFlowTest(unittest.TestCase):
             self.app.names_list = []
             self.app.tool_states.clear()
 
+    # ── 소통픽 소속도 수신픽처럼 정식 기관명으로 ──
+    def _parse_people(self, text):
+        from app_config import TARGET_MESSENGER
+        self.app._choose_target(TARGET_MESSENGER)
+        self.app.input_text.delete('1.0', 'end')
+        self.app.input_text.insert('1.0', text)
+        self.app._parse()
+        return {item['name']: item for item in self.app.names_list}
+
+    def test_person_org_is_set_to_the_official_name_when_exact(self):
+        try:
+            people = self._parse_people('학성초 송충북\n충주중학교 홍길동')
+            self.assertEqual(people['송충북']['org'], '학성초등학교')
+            self.assertEqual(people['홍길동']['org'], '충주중학교')
+            self.assertFalse(any(p.get('org_review') for p in people.values()))
+        finally:
+            self.app.names_list = []
+            self.app.tool_states.clear()
+
+    def test_guessed_person_org_is_not_applied_without_a_person(self):
+        """'청주중앙초' 를 '충주중앙초등학교' 로 저절로 바꾸지 않는다 (예전에는 말없이 바꿨다)."""
+        from theme import COLORS
+        try:
+            self.app.parsed_list.itemconfig.reset_mock()
+            person = self._parse_people('청주중앙초 김철수')['김철수']
+            self.assertEqual(person['org'], '청주중앙초')
+            self.assertTrue(person['org_review'])
+            self.assertIn('충주중앙초등학교', person['org_candidates'])
+            self.app.parsed_list.itemconfig.assert_called_with(
+                'end', {'bg': COLORS['warn_container'], 'fg': COLORS['on_warn_container']})
+            self.assertEqual(self.app.bulk_fix_btn.state_value, 'normal')
+            self.assertIn('[소속 추정, 확인 필요]', self.app._format_item_label(person))
+
+            self.assertFalse(self.app._confirm_person_org(person, '청주중앙초'),
+                             '사전에 없는 이름으로 확정하면 안 됩니다')
+            self.assertTrue(self.app._confirm_person_org(person, '충주중앙초등학교'))
+            self.assertEqual(person['org'], '충주중앙초등학교')
+            self.assertNotIn('org_review', person)
+            self.assertEqual(self.app.bulk_fix_btn.state_value, 'disabled')
+        finally:
+            self.app.names_list = []
+            self.app.tool_states.clear()
+
+    def test_official_org_search_finds_by_part_of_the_name(self):
+        from sotong_parser import search_official_orgs
+        found = search_official_orgs('학성초')
+        self.assertEqual(found[0], '학성초등학교')
+        self.assertEqual(search_official_orgs('  '), [])
+
+    def test_start_asks_when_person_org_is_not_confirmed(self):
+        m = self.app_module
+        from app_config import TARGET_MESSENGER
+        self.app._choose_target(TARGET_MESSENGER)
+        self.app.names_list = [{'org': '청주중앙초', 'name': '김철수', 'org_review': True,
+                                'org_raw': '청주중앙초', 'org_candidates': ['충주중앙초등학교']}]
+        try:
+            with patch.object(m, 'pyautogui', object()), patch.object(m, 'pyperclip', object()), \
+                    patch.object(self.app.config, 'is_calibrated', return_value=True), \
+                    patch.object(self.app, '_confirm_screen_unchanged', return_value=True), \
+                    patch.object(self.app, '_automation_target', return_value=10), \
+                    patch.object(m.messagebox, 'askyesno', return_value=False) as asked, \
+                    patch.object(m.threading, 'Thread') as thread:
+                self.app._start()
+            asked.assert_called_once()
+            self.assertIn('청주중앙초 김철수', asked.call_args.args[1])
+            thread.assert_not_called()
+        finally:
+            self.app.names_list = []
+            self.app._run_dialog_hwnd = None
+            self.app.tool_states.clear()
+
     def test_direct_input_for_orgs_keeps_the_safety_rules(self):
         """수신픽: 정확히 찾은 기관은 확정, 여러 곳에 있는 이름은 사람이 고르게 남긴다."""
         self.assertTrue(self.app.is_edufine())

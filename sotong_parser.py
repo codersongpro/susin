@@ -137,19 +137,24 @@ def lookup_org(s: str):
     return None
 
 
-def best_org_from(tokens: list) -> str:
-    """토큰 목록에서 소속명 추출"""
+def _best_org_token(tokens: list):
+    """토큰 목록에서 소속으로 쓸 토큰과 찾은 이름. 없으면 ('', '')."""
     for tok in tokens:
         if is_org(tok):
             result = lookup_org(tok)
             if result:
-                return result
+                return tok, result
     for tok in tokens:
         if re.match(r'^[가-힣]{2,}$', tok) and not is_person_name(tok):
             result = lookup_org(tok)
             if result:
-                return result
-    return ''
+                return tok, result
+    return '', ''
+
+
+def best_org_from(tokens: list) -> str:
+    """토큰 목록에서 소속명 추출"""
+    return _best_org_token(tokens)[1]
 
 
 def extract_pair(tokens: list):
@@ -163,8 +168,19 @@ def extract_pair(tokens: list):
     if name_idx is None:
         return None
     other = [t for i, t in enumerate(tokens) if i != name_idx]
-    org = best_org_from(other) if other else ''
+    _raw, org = _best_org_token(other) if other else ('', '')
     return (org, tokens[name_idx])
+
+
+def _extract_pair_raw(tokens: list):
+    """extract_pair 와 같고, 소속으로 쓴 토큰(입력한 그대로)까지 준다. (소속, 이름, 입력) 또는 None."""
+    tokens = [t for t in tokens if not JUNK_RE.search(t)]
+    name_idx = next((i for i, tok in enumerate(tokens) if is_person_name(tok)), None)
+    if name_idx is None:
+        return None
+    other = [t for i, t in enumerate(tokens) if i != name_idx]
+    raw, org = _best_org_token(other) if other else ('', '')
+    return org, tokens[name_idx], raw
 
 
 def _tokenize(line: str) -> list:
@@ -178,6 +194,14 @@ def _tokenize(line: str) -> list:
 
 
 def parse_input(text: str) -> list:
+    """명단 텍스트 → [{'org', 'name'}]. 소속은 예전 방식(오타 자동 보정)으로 찾은 이름이다.
+
+    소통픽 화면은 parse_people 을 쓴다. 적힌 소속까지 받아 정식 기관명을 확정한다.
+    """
+    return [{'org': item['org'], 'name': item['name']} for item in parse_people(text)]
+
+
+def parse_people(text: str) -> list:
     """
     스마트 파서: 표에서 복붙할 때 소속/이름이 별도 행으로 오는 경우를
     pending_org 버퍼로 연결.
@@ -187,9 +211,16 @@ def parse_input(text: str) -> list:
     ② 행 교대 (HWP 표 복붙)         : 소속\n이름\n소속\n이름
     ③ 한 행에 소속+이름 (공백 구분)  : 백곡초등학교 김순범
     ④ 타임스탬프 채팅 로그           : [2026-04-02 ...] 이름 소속
+
+    결과의 'org_raw' 는 소속을 찾은 입력 토큰(적힌 그대로)이다. resolve_person_org 로
+    정식 기관명을 확정하거나 확인 필요로 남길 때 쓴다.
     """
     results = []
-    pending_org = ''
+    pending_org = pending_raw = ''
+
+    def add(org, name, raw):
+        results.append({'org': org, 'name': name, 'org_raw': raw if org else ''})
+
     for raw_line in text.strip().splitlines():
         line = TIMESTAMP_RE.sub('', raw_line).strip()
         line = re.sub(r'^\d+[.)]\s*', '', line)
@@ -201,43 +232,80 @@ def parse_input(text: str) -> list:
         if len(tokens) == 1:
             tok = tokens[0]
             if is_person_name(tok):
-                results.append({'org': pending_org, 'name': tok})
-                pending_org = ''
+                add(pending_org, tok, pending_raw)
+                pending_org = pending_raw = ''
                 continue
             if is_org(tok):
                 resolved = lookup_org(tok)
-                pending_org = resolved if resolved else tok
+                pending_org, pending_raw = (resolved if resolved else tok), tok
                 continue
         if all(is_person_name(t) for t in tokens):
             for t in tokens:
-                results.append({'org': pending_org, 'name': t})
-            pending_org = ''
+                add(pending_org, t, pending_raw)
+            pending_org = pending_raw = ''
             continue
 
         # 문서 제목이나 설명 줄. 기관도 없고 전부 사람 이름도 아니면 명단 줄이 아니다.
         # '026. 충북 GEG 학습공동체 회원 명단' 에서 '충북' 이 이름으로 잡히던 것을 막는다.
         if len(tokens) >= 3 and not best_org_from(tokens):
             continue
-        pair = extract_pair(tokens)
+        pair = _extract_pair_raw(tokens)
         if pair:
-            org, name = pair
+            org, name, raw = pair
             if not org and pending_org:
-                org = pending_org
-            pending_org = ''
-            results.append({'org': org, 'name': name})
+                org, raw = pending_org, pending_raw
+            pending_org = pending_raw = ''
+            add(org, name, raw)
             continue
-        org = best_org_from(tokens)
+        raw, org = _best_org_token(tokens)
         names = [t for t in tokens if is_person_name(t)]
         if org and names:
             for n in names:
-                results.append({'org': org, 'name': n})
-            pending_org = ''
+                add(org, n, raw)
+            pending_org = pending_raw = ''
         elif org:
-            pending_org = org
+            pending_org, pending_raw = org, raw
         elif names:
             for n in names:
-                results.append({'org': pending_org, 'name': n})
+                add(pending_org, n, pending_raw)
     return results
+
+
+def resolve_person_org(raw: str, found: str = '') -> dict:
+    """소통픽 소속을 수신픽과 같은 규칙으로 정식 기관명에 맞춘다.
+
+    정확 일치, 약칭, 접두어까지만 저절로 확정한다. 편집거리로 찾은 것(청주와 충주처럼
+    한 글자 차이)은 확정하지 않고, 적힌 그대로 두고 후보를 붙여 사람이 고르게 한다.
+
+    raw: 명단에 적힌 소속, found: 예전 방식(lookup_org)으로 찾은 이름(있으면 후보 맨 앞).
+    반환: {'org', 'review', 'candidates'}  review 가 True 면 확인이 필요하다.
+    """
+    raw = (raw or '').strip()
+    if not raw:
+        return {'org': found or '', 'review': False, 'candidates': []}
+    name, grade = lookup_org_graded(raw, allow_fuzzy=False)
+    if grade in AUTO_GRADES:
+        return {'org': name, 'review': False, 'candidates': []}
+    guess = found or lookup_org(raw) or ''
+    if not guess:
+        # 아무것도 못 찾았으면 예전처럼 적힌 그대로 쓴다 (사전에 없는 기관일 수 있다)
+        return {'org': raw, 'review': False, 'candidates': []}
+    candidates = list(dict.fromkeys([guess, *candidate_orgs(raw)]))
+    return {'org': raw, 'review': True, 'candidates': candidates}
+
+
+def search_official_orgs(query: str, limit: int = 200) -> list:
+    """정식 기관명 검색. 적은 글이 이름이나 약칭에 들어 있는 곳을 찾는다 (편집거리 추정은 하지 않는다)."""
+    query = ''.join((query or '').split())
+    if not query:
+        return []
+    found = []
+    for key, name in _ORG_LOOKUP.items():
+        if query in key or query in name:
+            found.append(name)
+    found = list(dict.fromkeys(found))
+    found.sort(key=lambda n: (not n.startswith(query), len(n), n))
+    return found[:limit]
 
 
 # ─────────────────────────────────────────────

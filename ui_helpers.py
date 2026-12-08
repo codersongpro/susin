@@ -35,6 +35,9 @@ def format_item_label(item: dict) -> str:
                      f'중복 {source_count - 1}건 제거]')
     else:
         label = f'[{org}]  {name}' if org else f'{name}  (소속 없음)'
+        if item.get('org_review'):
+            # 소통픽: 비슷한 기관을 짐작만 했고 아직 확정하지 않았다
+            label = f'{label}      [소속 추정, 확인 필요]'
 
     many = item.get('same_name_count')
     if reason == FAIL_SAME_NAME_SKIPPED and many:
