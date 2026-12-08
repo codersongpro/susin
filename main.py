@@ -124,6 +124,7 @@ except OSError:
     logging.basicConfig(level=logging.INFO)
 
 import screen
+import uia_watch
 
 # 모니터마다 배율이 달라도 마우스 좌표, 창 위치, 화면 픽셀이 같은 실제 픽셀로 맞게 한다.
 # pyautogui 를 가져오기 전, 창을 만들기 전에 정해야 한다 (pyautogui 가 가져올 때 따로 정한다).
@@ -4380,6 +4381,7 @@ class App:
             return None, str(exc)
 
     _stale_search_count = None
+    _count_watch = None
     _uia_module_lock = threading.Lock()
     _uia_module_ready = False
 
@@ -5238,9 +5240,16 @@ class App:
     def _worker(self, run_items):
         """자동 선택을 돌린다. 검색어를 넣느라 덮어쓴 클립보드는 끝나면 되돌린다."""
         saved = self._save_clipboard()
+        # 결과 수 글이 바뀌는 순간을 알림으로 받는다. 못 받으면 None 이고 예전처럼 다시 읽는다.
+        sub = uia_watch.start_count_watch(self._run_dialog_hwnd, SEARCH_COUNT_RE,
+                                          App._prepare_uia_module)
+        self._count_watch = sub.watcher if sub is not None else None
         try:
             self._run_people(run_items)
         finally:
+            self._count_watch = None
+            if sub is not None:
+                sub.stop()
             self._restore_clipboard(saved)
 
     @staticmethod
@@ -5303,8 +5312,15 @@ class App:
                 before = self._result_pixels()
                 before_pixels = before[0] if before else None
 
+                watch = self._count_watch
+                mark = watch.mark() if watch is not None else None
                 self._do_search(search_str)
-                time.sleep(self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT))
+                delay = self.config.data.get('search_delay', SEARCH_DELAY_DEFAULT)
+                if watch is not None:
+                    # 결과 수 글이 바뀌면 그 자리에서 넘어간다. 안 바뀌어도(수가 앞사람과 같음) 예전만큼만 기다린다.
+                    watch.wait_fresh(mark, delay, self.stop_flag)
+                else:
+                    time.sleep(delay)
 
                 found = self._wait_for_result(before_pixels)
                 if found == 'stopped':
@@ -5332,10 +5348,20 @@ class App:
                     # 못 읽어도 결과가 떴으면 담으므로 오래 붙잡지 않는다 (한 사람이 느려진다).
                     # 다만 앞 검색의 '검색 결과(N명)' 이 남아 있으면 새 수가 나올 때까지 더 기다린다.
                     retry_until = started + 1.0
+                    label_seq = watch.mark() if watch is not None else None
                     while many in (None, 0) and not self.stop_flag.is_set():
                         if self._stale_search_count:
                             retry_until = max(retry_until, started + STALE_COUNT_WAIT)
-                        if time.monotonic() >= retry_until or self.stop_flag.wait(0.12):
+                        remaining = retry_until - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        if watch is not None and self._stale_search_count:
+                            # 앞 검색의 수가 보였다. 다시 읽기를 거듭하지 않고 글이 바뀔 때까지 기다린다.
+                            watch.wait_fresh(label_seq, min(remaining, 1.0), self.stop_flag)
+                            label_seq = watch.mark()
+                            if self.stop_flag.is_set():
+                                break
+                        elif self.stop_flag.wait(0.12):
                             break
                         many = self._run_on_ui(lambda: self._read_search_count(name, org))
                     if many is None and self._stale_search_count:

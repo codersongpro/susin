@@ -9,6 +9,8 @@ import itertools
 import os
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1874,6 +1876,48 @@ class AppFlowTest(unittest.TestCase):
             app.names_list = []
         clicked.assert_called_once()
         self.assertTrue(clicked.call_args.kwargs['verify'])
+        self.assertTrue(item.get('added'))
+
+    def test_stale_count_waits_for_the_change_notice_instead_of_polling(self):
+        """결과 수 알림을 받으면, 앞 검색의 수가 보일 때 다시 읽기를 거듭하지 않고 글이 바뀌길 기다린다."""
+        import uia_watch
+        m = self.app_module
+        app = self.app
+        item = {'org': '죽리초등학교', 'name': '김민혁'}
+        app.names_list = [item]
+        app.stop_flag.clear()
+        watcher = uia_watch.CountWatcher(m.SEARCH_COUNT_RE)
+        sub = types.SimpleNamespace(watcher=watcher, stop=lambda: None)
+        reads = []
+
+        def read(*_a, **_k):
+            reads.append(1)
+            if len(reads) == 1:
+                app._stale_search_count = 3
+                # 소통메신저가 조금 뒤 새 결과 수를 그린다
+                threading.Timer(0.05, lambda: watcher.push_text('검색 결과(1명)')).start()
+                return None
+            return 1
+        try:
+            with patch.dict(app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
+                    patch.object(m.uia_watch, 'start_count_watch', return_value=sub), \
+                    patch.object(app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(app, '_result_pixels', return_value=None), \
+                    patch.object(app, '_do_search'), \
+                    patch.object(app, '_wait_for_result', return_value='new'), \
+                    patch.object(app, '_read_add_observation', return_value=m.Counter()), \
+                    patch.object(app, '_read_search_count', side_effect=read), \
+                    patch.object(app, '_do_select', return_value='ok') as clicked, \
+                    patch.object(app, '_log'), \
+                    patch.object(app, '_done'):
+                began = time.monotonic()
+                app._worker((item,))
+                elapsed = time.monotonic() - began
+        finally:
+            app.names_list = []
+        self.assertEqual(len(reads), 2, '알림이 온 뒤 한 번만 다시 읽어야 합니다')
+        self.assertLess(elapsed, 0.8, '알림이 왔는데도 1초를 다 기다렸습니다')
+        clicked.assert_called_once()
         self.assertTrue(item.get('added'))
 
     def test_count_that_stays_stale_is_not_clicked(self):
