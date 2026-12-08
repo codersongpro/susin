@@ -278,20 +278,24 @@ def resolve_person_org(raw: str, found: str = '') -> dict:
     한 글자 차이)은 확정하지 않고, 적힌 그대로 두고 후보를 붙여 사람이 고르게 한다.
 
     raw: 명단에 적힌 소속, found: 예전 방식(lookup_org)으로 찾은 이름(있으면 후보 맨 앞).
-    반환: {'org', 'review', 'candidates'}  review 가 True 면 확인이 필요하다.
+    반환: {'org', 'review', 'unknown', 'candidates'}
+      review  True 면 비슷한 기관을 짐작만 했다 (사람이 골라야 한다)
+      unknown True 면 사전에서 아무것도 못 찾았다 (적힌 그대로 검색한다)
     """
     raw = (raw or '').strip()
     if not raw:
-        return {'org': found or '', 'review': False, 'candidates': []}
+        return {'org': found or '', 'review': False, 'unknown': False, 'candidates': []}
     name, grade = lookup_org_graded(raw, allow_fuzzy=False)
     if grade in AUTO_GRADES:
-        return {'org': name, 'review': False, 'candidates': []}
-    guess = found or lookup_org(raw) or ''
+        return {'org': name, 'review': False, 'unknown': False, 'candidates': []}
+    # 줄에 기관만 있고 못 찾으면 parse_people 은 적힌 글을 그대로 넘긴다. 그건 짐작이 아니다.
+    guess = (found if found and found != raw else '') or lookup_org(raw) or ''
     if not guess:
-        # 아무것도 못 찾았으면 예전처럼 적힌 그대로 쓴다 (사전에 없는 기관일 수 있다)
-        return {'org': raw, 'review': False, 'candidates': []}
+        # 아무것도 못 찾았으면 예전처럼 적힌 그대로 쓴다 (사전에 없는 기관일 수 있다).
+        # 막지는 않지만 말없이 넘기지 않도록 표시한다.
+        return {'org': raw, 'review': False, 'unknown': True, 'candidates': []}
     candidates = list(dict.fromkeys([guess, *candidate_orgs(raw)]))
-    return {'org': raw, 'review': True, 'candidates': candidates}
+    return {'org': raw, 'review': True, 'unknown': False, 'candidates': candidates}
 
 
 def search_official_orgs(query: str, limit: int = 200) -> list:

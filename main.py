@@ -45,6 +45,7 @@ from automation import (
     count_message_for,
     search_count_in,
     search_row_matches,
+    search_row_names,
     merge_scrolled_rows,
     selected_row_set_total,
     selected_rows_anchor,
@@ -112,8 +113,12 @@ GUIDE_VIDEO_URLS = {
     TARGET_EDUFINE: 'https://youtu.be/IcFX3UKdMEw',
 }
 try:
+    import logging.handlers
     os.makedirs(APP_DATA_DIR, exist_ok=True)
-    logging.basicConfig(filename=LOG_FILE, level=logging.INFO, encoding='utf-8')
+    # 예전에는 크기 제한 없이 한 파일에 계속 쌓여 오래 쓴 PC 에서 수십 MB 가 됐다.
+    # 1MB 를 넘으면 새 파일로 넘기고 지난 것은 3개까지만 남긴다.
+    logging.basicConfig(level=logging.INFO, handlers=[logging.handlers.RotatingFileHandler(
+        LOG_FILE, maxBytes=1_000_000, backupCount=3, encoding='utf-8')])
 except OSError:
     # 로그를 못 써도 앱의 핵심 기능은 실행되어야 한다.
     logging.basicConfig(level=logging.INFO)
@@ -3106,6 +3111,8 @@ class App:
             item['org'] = found['org'].replace(' ', '')
             if found['review']:
                 item.update(org_review=True, org_raw=raw, org_candidates=found['candidates'])
+            elif found['unknown']:
+                item['org_unknown'] = True
         return item
 
     def _needs_review(self, item: dict) -> bool:
@@ -3319,7 +3326,7 @@ class App:
             elif self._needs_review(item):
                 self.parsed_list.itemconfig('end', {'bg': COLORS['warn_container'],
                                                     'fg': COLORS['on_warn_container']})
-            elif not item.get('org'):
+            elif not item.get('org') or item.get('org_unknown'):
                 self.parsed_list.itemconfig('end', {'bg': '#ECECF2',
                                                     'fg': COLORS['on_surface_variant']})
         self._refresh_summary_chips()
@@ -3872,6 +3879,8 @@ class App:
             if grade in AUTO_GRADES:
                 new_org = official.replace(' ', '')
             self.names_list[idx] = {'org': new_org, 'name': new_name}
+            if new_org and grade not in AUTO_GRADES:
+                self.names_list[idx]['org_unknown'] = True
             self._rebuild_parsed_list()
             dlg.destroy()
 
@@ -4547,6 +4556,13 @@ class App:
         affiliations = {expected_org, abbreviate_school(expected_org)} if expected_org else ()
         if search_row_matches(visible, (x, y), split_x, expected_name, affiliations):
             return 1
+        shown = search_row_names(visible, (x, y), split_x)
+        if shown and expected_name not in shown:
+            # 첫 줄에 다른 사람이 보인다. 앞 검색의 '1명' 과 결과 줄이 아직 남은 것이다.
+            # 예전에는 '못 읽음' 으로 보고 1초 뒤 그대로 눌러 앞사람이 다시 눌리거나 엉뚱한 사람이 담길 수 있었다.
+            self._note_search_check('결과 첫 줄에 다른 사람이 보임 (앞 검색 결과로 보임)')
+            self._stale_search_count = count
+            return None
         self._note_search_check('결과 첫 줄의 이름이나 소속이 명단과 다름')
         return None
 
@@ -5220,6 +5236,34 @@ class App:
 
     # ── 자동화 워커 ────────────────────────────
     def _worker(self, run_items):
+        """자동 선택을 돌린다. 검색어를 넣느라 덮어쓴 클립보드는 끝나면 되돌린다."""
+        saved = self._save_clipboard()
+        try:
+            self._run_people(run_items)
+        finally:
+            self._restore_clipboard(saved)
+
+    @staticmethod
+    def _save_clipboard():
+        """지금 클립보드의 글. 글이 아니거나 못 읽으면 None (그때는 되돌리지 않는다)."""
+        try:
+            text = pyperclip.paste() if pyperclip is not None else None
+        except Exception as exc:
+            logging.info('클립보드를 읽지 못했습니다: %s', exc)
+            return None
+        # 그림을 복사해 둔 경우 빈 글로 읽힌다. 빈 글로 되돌리면 그림이 지워지므로 손대지 않는다.
+        return text if isinstance(text, str) and text else None
+
+    @staticmethod
+    def _restore_clipboard(text):
+        if text is None or pyperclip is None:
+            return
+        try:
+            pyperclip.copy(text)
+        except Exception as exc:
+            logging.info('클립보드를 되돌리지 못했습니다: %s', exc)
+
+    def _run_people(self, run_items):
         ok = fail = 0
         manual = self.config.data.get('manual_confirm', False)
         # 기본은 확인 창 없이 끝까지 가고 끝난 뒤 _show_no_result_list 가 모아서 알린다 (사용자 요청).

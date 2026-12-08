@@ -1424,6 +1424,19 @@ class AppFlowTest(unittest.TestCase):
             self.app.names_list = []
             self.app.tool_states.clear()
 
+    def test_org_missing_from_the_dictionary_is_marked_but_not_blocked(self):
+        """사전에 없는 소속은 짐작 후보로 붉게 묶지 않고, 적힌 그대로 검색한다고 표시한다."""
+        try:
+            person = self._parse_people('가나다라센터\n홍길동')['홍길동']
+            self.assertEqual(person['org'], '가나다라센터')
+            self.assertNotIn('org_review', person)
+            self.assertTrue(person['org_unknown'])
+            self.assertIn('[사전에 없는 소속, 적힌 그대로 검색]', self.app._format_item_label(person))
+            self.assertEqual(self.app.bulk_fix_btn.state_value, 'disabled')
+        finally:
+            self.app.names_list = []
+            self.app.tool_states.clear()
+
     def test_official_org_search_finds_by_part_of_the_name(self):
         from sotong_parser import search_official_orgs
         found = search_official_orgs('학성초')
@@ -1788,6 +1801,38 @@ class AppFlowTest(unittest.TestCase):
         self.assertIsNone(self._count_from_area(self._search_area(3, '김민혁'), '이수진'))
         self.assertEqual(self.app._stale_search_count, 3)
         self.assertEqual(self._count_from_area(self._search_area(3, '김민혁'), '김민혁'), 3)
+        self.assertIsNone(self.app._stale_search_count)
+
+    def test_clipboard_is_put_back_after_the_run(self):
+        """검색어를 넣느라 덮어쓴 클립보드를 끝나면 되돌린다. 오류가 나도 되돌린다."""
+        m = self.app_module
+        board = {'text': '선생님이 복사해 둔 글'}
+        fake = types.SimpleNamespace(paste=lambda: board['text'],
+                                     copy=lambda t: board.__setitem__('text', t))
+
+        def run(_items):
+            fake.copy('학성초등학교+송충북')
+            raise RuntimeError('중간 오류')
+        with patch.object(m, 'pyperclip', fake), \
+                patch.object(self.app, '_run_people', side_effect=run):
+            with self.assertRaises(RuntimeError):
+                self.app._worker(())
+        self.assertEqual(board['text'], '선생님이 복사해 둔 글')
+
+        board['text'] = ''   # 그림을 복사해 둔 경우: 빈 글로 덮지 않는다
+        with patch.object(m, 'pyperclip', fake), \
+                patch.object(self.app, '_run_people', side_effect=lambda _i: fake.copy('검색어')):
+            self.app._worker(())
+        self.assertEqual(board['text'], '검색어')
+
+    def test_one_result_showing_someone_else_is_not_clicked_blindly(self):
+        """'1명' 인데 첫 줄이 다른 사람이면 앞 검색 결과로 본다 (못 읽음으로 보고 누르지 않는다)."""
+        self.assertIsNone(self._count_from_area(self._search_area(1, '박영희'), '김민혁'))
+        self.assertEqual(self.app._stale_search_count, 1)
+        # 이름은 맞고 소속 글만 못 맞춘 것은 예전처럼 '못 읽음' (사용자 결정대로 담는다)
+        area = self._search_area(1, '김민혁')
+        area[-1]['name'] = '다른표기초'
+        self.assertIsNone(self._count_from_area(area, '김민혁'))
         self.assertIsNone(self.app._stale_search_count)
 
     def test_people_after_a_same_name_person_are_still_added(self):

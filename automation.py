@@ -535,20 +535,17 @@ def search_count_in(nodes, pattern):
     return None
 
 
-def search_row_matches(nodes, point, split_x, name, affiliations=()):
-    """저장한 결과 위치에 있는 줄에서 이름과 요청한 소속을 확인한다."""
-    if not name:
-        return False
+_ROW_PERSON_RE = re.compile(r'([가-힣]{2,5})\s*\[[^\]]+\]')
+
+
+def _row_labels(nodes, point, split_x):
+    """저장한 결과 위치에 있는 줄(들)의 글 묶음. 줄마다 [글, ...] 목록."""
     x, y = point
     children = {}
     for node in nodes:
         if not node.get('offscreen'):
             children.setdefault(node['parent'], []).append(node)
-
-    person = re.compile(rf'{re.escape(name)}(?:\s*\[[^\]]+\])?')
-    affiliation_labels = {label for org in affiliations for label in
-                          (org, f'소속: {org}', f'소속 {org}')}
-
+    rows = []
     for node in nodes:
         left, top, right, bottom = node['rect']
         if (node.get('offscreen') or not (left <= x < right <= split_x)
@@ -560,6 +557,30 @@ def search_row_matches(nodes, point, split_x, name, affiliations=()):
             part = pending.pop()
             labels.append(' '.join((part.get('name') or '').split()))
             pending.extend(children.get(part['id'], ()))
+        rows.append(labels)
+    return rows
+
+
+def search_row_names(nodes, point, split_x) -> set:
+    """결과 첫 줄에 보이는 사람 이름들 ('이름 [직위]' 모양에서 뽑는다). 못 읽으면 빈 집합."""
+    names = set()
+    for labels in _row_labels(nodes, point, split_x):
+        for label in labels:
+            found = _ROW_PERSON_RE.fullmatch(label)
+            if found:
+                names.add(found.group(1))
+    return names
+
+
+def search_row_matches(nodes, point, split_x, name, affiliations=()):
+    """저장한 결과 위치에 있는 줄에서 이름과 요청한 소속을 확인한다."""
+    if not name:
+        return False
+    person = re.compile(rf'{re.escape(name)}(?:\s*\[[^\]]+\])?')
+    affiliation_labels = {label for org in affiliations for label in
+                          (org, f'소속: {org}', f'소속 {org}')}
+
+    for labels in _row_labels(nodes, point, split_x):
         if any(person.fullmatch(label) for label in labels) and (
                 not affiliations or affiliation_labels.intersection(labels)):
             return True
