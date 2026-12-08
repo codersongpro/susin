@@ -12,8 +12,28 @@ import tempfile
 import threading
 import time
 import types
+import contextlib
 import unittest
 from unittest.mock import MagicMock, patch
+
+
+@contextlib.contextmanager
+def patch_both(name, value):
+    """main 과 sotong_runner 양쪽의 같은 이름을 바꾼다.
+
+    자동 선택 동작은 sotong_runner 에, 위치 캡처나 목록 비교는 main 에 있다.
+    둘 다 pyautogui 같은 것을 저마다 가져오므로 한쪽만 바꾸면 다른 쪽은 진짜를 쓴다.
+    """
+    import main
+    import sotong_runner
+    with contextlib.ExitStack() as stack:
+        # 한쪽에만 있는 이름(RESULT_WAIT_MIN 처럼 자동 선택만 쓰는 것)은 있는 쪽만 바꾼다
+        owners = [mod for mod in (main, sotong_runner) if hasattr(mod, name)]
+        if not owners:
+            raise AttributeError(name)
+        for mod in owners:
+            stack.enter_context(patch.object(mod, name, value))
+        yield value
 
 
 class _Var:
@@ -930,8 +950,8 @@ class AppFlowTest(unittest.TestCase):
         thread = MagicMock()
         thread.is_alive.return_value = False
         try:
-            with patch.object(self.app_module, 'pyautogui', MagicMock()), \
-                    patch.object(self.app_module, 'pyperclip', MagicMock()), \
+            with patch_both('pyautogui', MagicMock()), \
+                    patch_both('pyperclip', MagicMock()), \
                     patch.object(self.app_module.threading, 'Thread', return_value=thread), \
                     patch.object(self.app, '_automation_target', return_value=10), \
                     patch.object(self.app, '_log_clear') as clear_log, \
@@ -975,7 +995,7 @@ class AppFlowTest(unittest.TestCase):
                          '좌표 한 점은 빈 칸이어야 하는 상황입니다')
 
         self._use_result_coords()
-        with patch.object(self.app_module, 'pyautogui',
+        with patch_both('pyautogui',
                           _fake_screen(pixels, width, height)):
             self.assertTrue(self.app._has_result())
 
@@ -985,7 +1005,7 @@ class AppFlowTest(unittest.TestCase):
         width, height = RESULT_SCAN_WIDTH, RESULT_SCAN_HEIGHT
         pixels = _fake_pixels(width, height, set())
         self._use_result_coords()
-        with patch.object(self.app_module, 'pyautogui',
+        with patch_both('pyautogui',
                           _fake_screen(pixels, width, height)):
             self.assertFalse(self.app._has_result())
 
@@ -993,7 +1013,7 @@ class AppFlowTest(unittest.TestCase):
         from automation import RESULT_SCAN_HEIGHT, RESULT_SCAN_WIDTH
 
         self._use_result_coords(x=2, y=1)
-        with patch.object(self.app_module, 'pyautogui',
+        with patch_both('pyautogui',
                           _fake_screen([], 0, 0, screen=(1920, 1080))):
             left, top, width, height = self.app._result_region()
         self.assertEqual((left, top), (0, 0))
@@ -1005,7 +1025,7 @@ class AppFlowTest(unittest.TestCase):
         끌어오면 엉뚱한 자리를 결과로 읽어 다른 사람을 넣을 수 있다.
         """
         self._use_result_coords(x=2600, y=400)
-        with patch.object(self.app_module, 'pyautogui',
+        with patch_both('pyautogui',
                           _fake_screen([], 0, 0, screen=(1920, 1080))):
             with self.assertRaises(RuntimeError) as caught:
                 self.app._result_region()
@@ -1015,7 +1035,7 @@ class AppFlowTest(unittest.TestCase):
 
     def test_negative_coordinate_without_a_left_monitor_is_refused(self):
         self._use_result_coords(x=-300, y=400)
-        with patch.object(self.app_module, 'pyautogui',
+        with patch_both('pyautogui',
                           _fake_screen([], 0, 0, screen=(1920, 1080))):
             with self.assertRaises(RuntimeError):
                 self.app._result_region()
@@ -1045,7 +1065,7 @@ class AppFlowTest(unittest.TestCase):
         with patch.object(self.app_module.screen, 'monitor_rects',
                           return_value=[(-1920, 0, 0, 1080), (0, 0, 1920, 1080)]), \
                 patch.object(self.app_module.screen, 'grab', return_value=shot) as grabbed, \
-                patch.object(self.app_module, 'pyautogui', fake):
+                patch_both('pyautogui', fake):
             pixels = self.app._result_pixels()
         self.assertIsNotNone(pixels)
         self.assertLess(grabbed.call_args.args[0], 0)
@@ -1055,7 +1075,7 @@ class AppFlowTest(unittest.TestCase):
         """주 모니터 왼쪽 모니터(x 가 음수)에 마우스가 있어도 긴급 중지 자리로 보지 않는다."""
         m = self.app_module
         fake = types.SimpleNamespace(FAILSAFE_POINTS=[(0, 0), (0, 1079), (1919, 0), (1919, 1079)])
-        with patch.object(m, 'pyautogui', fake):
+        with patch_both('pyautogui', fake):
             self.assertFalse(m.App._near_fail_safe((-800, 400)))
             self.assertFalse(m.App._near_fail_safe((500, 1)))
             self.assertTrue(m.App._near_fail_safe((1, 1)))
@@ -1081,7 +1101,7 @@ class AppFlowTest(unittest.TestCase):
         self.app.config.data['screen_w'] = 1920
         self.app.config.data['screen_h'] = 1080
         try:
-            with patch.object(self.app_module, 'pyautogui',
+            with patch_both('pyautogui',
                               _fake_screen([], 0, 0, screen=(2560, 1440))), \
                     patch.object(self.app_module.messagebox, 'askyesno',
                                  return_value=False) as asked:
@@ -1097,7 +1117,7 @@ class AppFlowTest(unittest.TestCase):
         self.app.config.data['screen_w'] = 1920
         self.app.config.data['screen_h'] = 1080
         try:
-            with patch.object(self.app_module, 'pyautogui',
+            with patch_both('pyautogui',
                               _fake_screen([], 0, 0, screen=(1920, 1080))), \
                     patch.object(self.app_module.messagebox, 'askyesno') as asked:
                 self.assertTrue(self.app._confirm_screen_unchanged())
@@ -1111,7 +1131,7 @@ class AppFlowTest(unittest.TestCase):
         self.app.config.data['screen_w'] = None
         self.app.config.data['screen_h'] = None
         try:
-            with patch.object(self.app_module, 'pyautogui',
+            with patch_both('pyautogui',
                               _fake_screen([], 0, 0, screen=(1920, 1080))), \
                     patch.object(self.app_module.messagebox, 'askyesno') as asked:
                 self.assertTrue(self.app._confirm_screen_unchanged())
@@ -1146,7 +1166,7 @@ class AppFlowTest(unittest.TestCase):
     def test_empty_result_is_reported_as_empty(self):
         self.app.config.data['search_delay'] = 0.01
         blank, = self._result_frames(set())
-        with patch.object(self.app_module, 'RESULT_WAIT_MIN', 0.05), \
+        with patch_both('RESULT_WAIT_MIN', 0.05), \
                 patch.object(self.app_module.time, 'sleep', lambda *_: None), \
                 patch.object(self.app, '_result_pixels', return_value=blank):
             self.assertEqual(self.app._wait_for_result(), 'empty')
@@ -1159,7 +1179,7 @@ class AppFlowTest(unittest.TestCase):
         """
         self.app.config.data['search_delay'] = 0.01
         stale, = self._result_frames(self._row(6, 40))
-        with patch.object(self.app_module, 'RESULT_WAIT_MIN', 0.05), \
+        with patch_both('RESULT_WAIT_MIN', 0.05), \
                 patch.object(self.app_module.time, 'sleep', lambda *_: None), \
                 patch.object(self.app, '_result_pixels', return_value=stale):
             self.assertEqual(self.app._wait_for_result(stale[0]), 'stale')
@@ -1223,7 +1243,7 @@ class AppFlowTest(unittest.TestCase):
             with patch.object(self.app_module.time, 'sleep', lambda *_: None), \
                     patch.object(self.app, '_snapshot_dialogs', return_value=set()), \
                     patch.object(self.app, '_check_click_target'), \
-                    patch.object(self.app_module, 'pyautogui', fake):
+                    patch_both('pyautogui', fake):
                 self.assertEqual(self.app._click_add_once(.1, still_matches=lambda: False), 'changed')
         finally:
             self.app.config.data.update(saved)
@@ -1452,7 +1472,7 @@ class AppFlowTest(unittest.TestCase):
         self.app.names_list = [{'org': '청주중앙초', 'name': '김철수', 'org_review': True,
                                 'org_raw': '청주중앙초', 'org_candidates': ['충주중앙초등학교']}]
         try:
-            with patch.object(m, 'pyautogui', object()), patch.object(m, 'pyperclip', object()), \
+            with patch_both('pyautogui', object()), patch_both('pyperclip', object()), \
                     patch.object(self.app.config, 'is_calibrated', return_value=True), \
                     patch.object(self.app, '_confirm_screen_unchanged', return_value=True), \
                     patch.object(self.app, '_automation_target', return_value=10), \
@@ -1540,7 +1560,7 @@ class AppFlowTest(unittest.TestCase):
                     patch.object(self.app, '_wait_for_added', return_value=wait_result), \
                     patch.object(self.app, '_do_select', return_value=selection) as clicked, \
                     patch.object(self.app, '_log'), \
-                    patch.object(m, 'pyautogui', types.SimpleNamespace(
+                    patch_both('pyautogui', types.SimpleNamespace(
                         FailSafeException=type('FailSafeException', (Exception,), {}))), \
                     patch.object(self.app, '_done'):
                 self.app._worker((item,))
@@ -1599,7 +1619,8 @@ class AppFlowTest(unittest.TestCase):
                 patch.object(self.app, '_close_dialogs', return_value=True):
             self.app._dialogs_before_add = set()
             self.assertEqual(self.app._do_select('김충북', before, verify=False), 'duplicate')
-        self.assertEqual(clicked.call_args.args[0], self.app_module.POPUP_WAIT_FAST)
+        from automation import POPUP_WAIT_FAST
+        self.assertEqual(clicked.call_args.args[0], POPUP_WAIT_FAST)
 
     def test_same_name_is_skipped_and_marked_by_default(self):
         """기본은 동명이인에서 멈추지 않는다. 아무도 누르지 않고 건너뛰고 몇 명인지 남긴다."""
@@ -1815,14 +1836,14 @@ class AppFlowTest(unittest.TestCase):
         def run(_items):
             fake.copy('학성초등학교+송충북')
             raise RuntimeError('중간 오류')
-        with patch.object(m, 'pyperclip', fake), \
+        with patch_both('pyperclip', fake), \
                 patch.object(self.app, '_run_people', side_effect=run):
             with self.assertRaises(RuntimeError):
                 self.app._worker(())
         self.assertEqual(board['text'], '선생님이 복사해 둔 글')
 
         board['text'] = ''   # 그림을 복사해 둔 경우: 빈 글로 덮지 않는다
-        with patch.object(m, 'pyperclip', fake), \
+        with patch_both('pyperclip', fake), \
                 patch.object(self.app, '_run_people', side_effect=lambda _i: fake.copy('검색어')):
             self.app._worker(())
         self.assertEqual(board['text'], '검색어')
@@ -1900,7 +1921,7 @@ class AppFlowTest(unittest.TestCase):
             return 1
         try:
             with patch.dict(app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
-                    patch.object(m.uia_watch, 'start_count_watch', return_value=sub), \
+                    patch.object(uia_watch, 'start_count_watch', return_value=sub), \
                     patch.object(app.root, 'after', side_effect=lambda _ms, fn: fn()), \
                     patch.object(app, '_result_pixels', return_value=None), \
                     patch.object(app, '_do_search'), \
@@ -2125,7 +2146,7 @@ class AppFlowTest(unittest.TestCase):
                     patch.object(self.app, '_run_on_ui', return_value=1), \
                     patch.object(self.app, '_do_select', return_value='ok'), \
                     patch.object(self.app, '_recover_after_error', return_value=recover) as recovered, \
-                    patch.object(m, 'pyautogui', types.SimpleNamespace(
+                    patch_both('pyautogui', types.SimpleNamespace(
                         FailSafeException=type('FailSafeException', (Exception,), {}))), \
                     patch.object(self.app, '_log'), \
                     patch.object(self.app, '_done') as done:
@@ -2181,13 +2202,12 @@ class AppFlowTest(unittest.TestCase):
         self.assertTrue(done.call_args.args[2])
 
     def _observe(self, rows, total, label=True):
-        m = self.app_module
         with patch.object(self.app, '_window_contains', return_value=True), \
                 patch.object(self.app, '_arrow_point', return_value=(900, 400)), \
                 patch.object(self.app, '_uia', return_value=(object(), '')), \
                 patch.object(self.app, '_uia_nodes', return_value=[]), \
-                patch.object(m, 'selected_person_rows', return_value=rows), \
-                patch.object(m, 'has_selected_label', return_value=label), \
+                patch_both('selected_person_rows', lambda *_a, **_k: rows), \
+                patch_both('has_selected_label', lambda *_a, **_k: label), \
                 patch.object(self.app, '_selected_total', return_value=total):
             self.app._run_dialog_hwnd = 10
             try:
@@ -2288,7 +2308,7 @@ class AppFlowTest(unittest.TestCase):
                     patch.object(self.app, '_run_on_ui', return_value=1), \
                     patch.object(self.app, '_do_select', return_value='ok'), \
                     patch.object(self.app, '_log'), \
-                    patch.object(m, 'pyautogui', types.SimpleNamespace(
+                    patch_both('pyautogui', types.SimpleNamespace(
                         FailSafeException=type('FailSafeException', (Exception,), {}))), \
                     patch.object(self.app, '_done'):
                 self.app._worker((items[1], items[2]))
@@ -2768,7 +2788,7 @@ class AppFlowTest(unittest.TestCase):
                 patch.object(self.app, '_uia', return_value=(object(), '')), \
                 patch.object(self.app, '_uia_nodes',
                              side_effect=lambda *a, **k: self._scrolling_list_nodes(names, state['offset'])), \
-                patch.object(m, 'pyautogui', fake), patch.object(m.time, 'sleep'):
+                patch_both('pyautogui', fake), patch.object(m.time, 'sleep'):
             got, why = self.app._read_messenger_selected()
         self.assertEqual(why, '')
         self.assertEqual([row.split(' ')[0] for row in got.rows], names)
@@ -2795,7 +2815,7 @@ class AppFlowTest(unittest.TestCase):
                 patch.object(self.app, '_snapshot_dialogs', return_value={10}), \
                 patch.object(self.app, '_uia', return_value=(object(), '')), \
                 patch.object(self.app, '_uia_nodes', return_value=nodes), \
-                patch.object(m, 'pyautogui', fake), patch.object(m.time, 'sleep'):
+                patch_both('pyautogui', fake), patch.object(m.time, 'sleep'):
             got, why = self.app._read_messenger_selected()
         self.assertEqual(why, '')
         self.assertEqual(len(got.rows), 16)
@@ -2819,7 +2839,7 @@ class AppFlowTest(unittest.TestCase):
                 patch.object(self.app, '_uia', return_value=(object(), '')), \
                 patch.object(self.app, '_uia_nodes',
                              side_effect=lambda *a, **k: self._scrolling_list_nodes(names, 0)), \
-                patch.object(m, 'pyautogui', fake), patch.object(m.time, 'sleep'):
+                patch_both('pyautogui', fake), patch.object(m.time, 'sleep'):
             got, _why = self.app._read_messenger_selected()
         self.assertEqual(len(got.rows), 6)
         self.assertFalse(got.complete)
@@ -2841,7 +2861,7 @@ class AppFlowTest(unittest.TestCase):
                 patch.object(self.app, '_uia', return_value=(object(), '')), \
                 patch.object(self.app, '_uia_nodes',
                              side_effect=lambda *a, **k: self._scrolling_list_nodes(names, 0, visible=20)), \
-                patch.object(m, 'pyautogui', fake), patch.object(m.time, 'sleep'):
+                patch_both('pyautogui', fake), patch.object(m.time, 'sleep'):
             got, _why = self.app._read_messenger_selected()
         self.assertEqual(len(got.rows), len(names))
         self.assertFalse(got.complete)
@@ -3046,7 +3066,7 @@ class AppFlowTest(unittest.TestCase):
                              side_effect=[{1}, {1}, {1}, {1, 7}]), \
                 patch.object(self.app, '_is_duplicate_popup', return_value=True), \
                 patch.object(self.app, '_close_dialogs', return_value=True), \
-                patch.object(self.app_module, 'pyautogui', MagicMock()):
+                patch_both('pyautogui', MagicMock()):
             self._use_result_coords()
             self.app.config.data['add_button_x'] = 900
             self.app.config.data['add_button_y'] = 600
