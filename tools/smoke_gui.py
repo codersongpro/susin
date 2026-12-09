@@ -224,6 +224,16 @@ def main():
     app._refresh_failed_retry_state()
     print('다시 시도 단추 ok')
 
+    # [결과 초기화]: 담김/빠짐 표시를 지우고 명단은 남긴다
+    assert app.reset_run_btn.cget('text') == '결과 초기화', app.reset_run_btn.cget('text')
+    app.names_list = [{'org': '가초', 'name': '갑돌', 'added': True}]
+    app._last_run_items = list(app.names_list)
+    assert app._reset_run(ask=False)
+    assert 'added' not in app.names_list[0] and app._last_run_items is None
+    app.names_list = []
+    app._rebuild_parsed_list()
+    print('결과 초기화 단추 ok')
+
     # 동명이인 고르기 창
     app._ask_pick('김충북', 2)
     assert app.pick_window.winfo_exists()

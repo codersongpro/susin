@@ -75,6 +75,7 @@ from sotong_parser import (
     parse_input,
     parse_orgs,
     parse_people,
+    resolve_official_org,
     resolve_person_org,
     search_official_orgs,
 )
@@ -490,6 +491,11 @@ _HELP_TEXT = f"""━━━━━━━━━━━━━━━━━━━━━
   [빠진 사람만 다시 시도]를 누르면 검색 결과가 없던 사람, 목록 읽기 미완료로 확인을 미룬 사람,
   담겼는지 확인 못 한 사람, 오류로 건너뛴 사람만 다시 담습니다. 단추에 몇 명인지 적혀 있습니다.
   이미 담긴 사람은 소통메신저가 '선택된 사용자 입니다' 로 알려 주므로 두 번 담기지 않습니다.
+  처음부터 다시 하려면 [결과 초기화]를 누르세요. 담김과 빠짐 표시만 지우고 명단은 그대로 둡니다.
+  소통메신저에 이미 담긴 분은 남아 있으니 [선택된 사용자]를 비운 뒤 다시 시작하세요.
+
+  소속은 '충북학생수련원 제천분원' 처럼 기관 아래 부서나 분원을 함께 적어도 찾습니다.
+  그 기관 아래 같은 이름의 부서가 있을 때만 맞추고, 못 찾으면 후보를 보여 드립니다.
 
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -2666,6 +2672,16 @@ class App(SotongRunner):
         self.prog_label.pack(side='left')
         self.auto_chips = tk.Frame(top, bg=panel.fill)
         self.auto_chips.pack(side='left', padx=14)
+        # [결과 초기화]: 담김/빠짐 표시를 지우고 처음부터 다시 돌릴 수 있게 (사용자 요청 2026-12).
+        # 아래 단추 줄은 이미 꽉 차서, 결과를 보여 주는 이 판의 오른쪽에 둔다.
+        self.reset_run_btn = M3Button(
+            top,
+            text='결과 초기화',
+            variant='text',
+            size='sm',
+            command=self._reset_run
+        )
+        self.reset_run_btn.pack(side='right')
         self.progress = ttk.Progressbar(panel.body, mode='determinate',
                                         style='Accent.Horizontal.TProgressbar')
         self.progress.grid(row=1, column=0, sticky='ew', pady=(8, 2))
@@ -3868,7 +3884,8 @@ class App(SotongRunner):
                 return
             # 사전에 정확히(약칭, 접두어 포함) 있으면 정식 기관명으로 맞춘다.
             # 없으면 사람이 직접 적은 그대로 둔다 (짐작으로 바꾸지 않는다).
-            official, grade = lookup_org_graded(new_org, allow_fuzzy=False) if new_org else (None, None)
+            # '충북학생수련원제천분원' 처럼 상위 기관 + 부서도 그 아래 부서가 정확히 있으면 맞춘다.
+            official, grade = resolve_official_org(new_org) if new_org else (None, None)
             if grade in AUTO_GRADES:
                 new_org = official.replace(' ', '')
             self.names_list[idx] = {'org': new_org, 'name': new_name}
@@ -5321,6 +5338,45 @@ class App(SotongRunner):
         text = reconcile.run_result_text(run_items)
         RunResultWindow(self.root, text)
         return text
+
+    RUN_STATE_KEYS = ('added', 'failure_reason', 'same_name_count')
+
+    def _reset_run(self, ask: bool = True) -> bool:
+        """[결과 초기화]: 자동 선택 결과(담김, 빠짐, 동명이인 표시)를 지우고 처음 상태로 돌린다.
+
+        명단과 소속은 그대로 둔다. 소통메신저에 이미 담긴 사람은 그대로이니, 처음부터
+        다시 하려면 소통메신저의 [선택된 사용자] 도 비우라고 알린다 (사용자 요청 2026-12).
+        """
+        if self._automation_is_running():
+            messagebox.showwarning('실행 중입니다', '자동 선택을 중지한 뒤에 초기화할 수 있습니다.')
+            return False
+        touched = [item for item in self.names_list
+                   if any(key in item for key in self.RUN_STATE_KEYS)]
+        if not touched and not getattr(self, '_last_run_items', None):
+            messagebox.showinfo('결과 초기화', '지울 자동 선택 결과가 없습니다.')
+            return False
+        if ask and not messagebox.askyesno(
+                '결과 초기화',
+                '자동 선택 결과(담김, 빠짐, 동명이인 표시)를 지우고 처음 상태로 돌립니다. '
+                '명단과 소속은 그대로 남습니다.\n\n'
+                '소통메신저에 이미 담긴 분은 그대로 있습니다. 처음부터 다시 담으려면 '
+                '소통메신저 [선택된 사용자] 를 비운 뒤 [자동 선택 시작] 을 눌러 주세요.\n\n'
+                '초기화할까요?'):
+            return False
+        for item in self.names_list:
+            for key in self.RUN_STATE_KEYS:
+                item.pop(key, None)
+        self._last_run_items = None
+        self._known_selected = None
+        self._stale_search_count = None
+        self.progress.config(value=0)
+        self.prog_label.config(text=f'0 / {len(self.names_list)}명')
+        self._rebuild_parsed_list()
+        self._refresh_auto_chips()
+        self.status_var.set('자동 선택 결과를 지웠습니다. 처음부터 다시 시작할 수 있습니다.')
+        self._log(f'\n{"─" * 44}\n결과 초기화 · 명단 {len(self.names_list)}명을 처음 상태로 돌림\n')
+        logging.info('자동 선택 결과 초기화: %s명', len(self.names_list))
+        return True
 
     def _show_no_result_list(self, run_items, again=False):
         """검색 결과가 없어 넘어간 사람을 끝난 뒤 모아 보여 주고 확인을 받는다.

@@ -140,6 +140,13 @@ def lookup_org(s: str):
 def _best_org_token(tokens: list):
     """토큰 목록에서 소속으로 쓸 토큰과 찾은 이름. 없으면 ('', '')."""
     for tok in tokens:
+        # '충북학생수련원 제천분원' 이 한 칸에 들어 있거나 붙여 쓴 것. 예전에는 비슷한 기관으로
+        # 짐작하거나 못 찾았다. 상위 기관 아래 그 부서가 정확히 있을 때만 받는다.
+        if tok not in _ORG_LOOKUP and not is_person_name(tok):
+            unit = resolve_unit_org(tok)
+            if unit and not unit['review']:
+                return tok, unit['org']
+    for tok in tokens:
         if is_org(tok):
             result = lookup_org(tok)
             if result:
@@ -179,7 +186,7 @@ def _extract_pair_raw(tokens: list):
     if name_idx is None:
         return None
     other = [t for i, t in enumerate(tokens) if i != name_idx]
-    raw, org = _best_org_token(other) if other else ('', '')
+    raw, org = _org_raw_from(other) if other else ('', '')
     return org, tokens[name_idx], raw
 
 
@@ -257,7 +264,7 @@ def parse_people(text: str) -> list:
             pending_org = pending_raw = ''
             add(org, name, raw)
             continue
-        raw, org = _best_org_token(tokens)
+        raw, org = _org_raw_from(tokens)
         names = [t for t in tokens if is_person_name(t)]
         if org and names:
             for n in names:
@@ -269,6 +276,122 @@ def parse_people(text: str) -> list:
             for n in names:
                 add(pending_org, n, pending_raw)
     return results
+
+
+# ─────────────────────────────────────────────
+#  기관 아래 부서·분원 ('충북국제교육원 다문화교육지원센터', '충북학생수련원 제천분원')
+#
+#  org_db.json 에는 '충청북도교육청 충청북도학생수련원 제천분원' 처럼 전체 경로가 키로 있고,
+#  값은 소통메신저에서 찾을 때 쓰는 이름('제천분원')이다. 사람은 상위 기관을 줄여 쓰고
+#  띄어 쓰거나 붙여 쓰므로 전체 경로와 바로 맞지 않는다. 상위 기관은 정확 일치, 약칭, 접두어로만
+#  정식명을 찾고(퍼지 없음), 그 기관 경로 아래에 적힌 부서가 그대로 있을 때만 확정한다.
+# ─────────────────────────────────────────────
+
+def _build_unit_index() -> dict:
+    """부서·분원 이름 → [(경로에 든 상위 기관들, 소통메신저 검색 이름)]."""
+    index = {}
+    for key, value in _ORG_LOOKUP.items():
+        parts = key.split()
+        if len(parts) < 2:
+            continue
+        index.setdefault(parts[-1], []).append((frozenset(parts[:-1]), value))
+    return index
+
+
+_UNIT_INDEX = _build_unit_index()
+
+
+def _official_parent(text: str):
+    """상위 기관 글 → 정식명. 정확 일치, 약칭, 접두어로만 찾는다 (퍼지 없음)."""
+    name, grade = lookup_org_graded(text, allow_fuzzy=False)
+    return name if grade in AUTO_GRADES else None
+
+
+def _units_under(parent: str) -> list:
+    """그 기관 경로 아래 있는 부서·분원의 검색 이름들."""
+    return list(dict.fromkeys(value for entries in _UNIT_INDEX.values()
+                              for parents, value in entries if parent in parents))
+
+
+def _splits(text: str):
+    """(상위 기관, 부서) 로 나눠 볼 자리들.
+
+    띄어 썼으면 마지막 칸이 부서처럼 보일 때만, 붙여 썼으면 뒷부분이 사전에 있는 부서 이름일
+    때만 나눈다. 아무 데서나 자르면 '청주중앙초' 가 '청주중' + '앙초' 로 읽힌다.
+    """
+    parts = text.split()
+    if len(parts) >= 2:
+        if parts[-1] in _UNIT_INDEX or _is_department(parts[-1]):
+            yield ' '.join(parts[:-1]), parts[-1]
+            yield ''.join(parts[:-1]), parts[-1]
+        return
+    for cut in range(2, len(text) - 1):
+        if text[cut:] in _UNIT_INDEX:
+            yield text[:cut], text[cut:]
+
+
+def resolve_unit_org(raw: str) -> dict | None:
+    """'상위 기관 + 부서·분원' 으로 적힌 소속을 기관 사전에서 찾는다.
+
+    반환: None (이 모양이 아님) 또는 {'org', 'review', 'candidates'}
+      상위 기관이 확실하고 그 아래 같은 이름 부서가 하나뿐이면 확정한다 (review False).
+      상위 기관은 확실한데 그 아래 그런 부서가 없거나 여럿이면 후보를 붙여 사람이 고르게 한다.
+    """
+    raw = ' '.join((raw or '').split())
+    if not raw:
+        return None
+    unsure = None
+    for head, unit in _splits(raw):
+        parent = _official_parent(head)
+        if not parent:
+            continue
+        matches = list(dict.fromkeys(value for parents, value in _UNIT_INDEX.get(unit, ())
+                                     if parent in parents))
+        if len(matches) == 1:
+            return {'org': matches[0], 'review': False, 'candidates': []}
+        if unsure is None:
+            # 상위 기관만 확실하다. 그 기관과 그 아래 부서들을 후보로 보여 준다.
+            unsure = {'org': raw, 'review': True,
+                      'candidates': list(dict.fromkeys([*matches, parent, *_units_under(parent)]))[:12]}
+    return unsure
+
+
+def resolve_official_org(text: str):
+    """소속 글 → (정식명 또는 None, 등급). 사전에 있는 이름과 '상위 기관 + 부서' 까지만 확정한다."""
+    name, grade = lookup_org_graded(text, allow_fuzzy=False)
+    if grade in AUTO_GRADES:
+        return name, grade
+    unit = resolve_unit_org(text)
+    if unit and not unit['review']:
+        return unit['org'], GRADE_EXACT
+    return None, GRADE_NONE
+
+
+def _is_unit_word(token: str) -> bool:
+    """'제천분원', '다문화교육지원센터', '총무부' 처럼 기관 아래 부서로 보이는 칸."""
+    return token in _UNIT_INDEX or _is_department(token)
+
+
+def _org_raw_from(tokens: list):
+    """토큰에서 소속 칸을 고른다. 바로 뒤에 부서·분원 칸이 붙어 있으면 함께 소속으로 읽는다.
+
+    반환: (적힌 소속, 찾은 이름). 없으면 ('', '').
+    """
+    raw, org = _best_org_token(tokens)
+    if not raw:
+        return raw, org
+    pos = tokens.index(raw)
+    tail = []
+    for token in tokens[pos + 1:]:
+        if not _is_unit_word(token) or is_person_name(token) and token not in _UNIT_INDEX:
+            break
+        tail.append(token)
+    if tail:
+        joined = ' '.join([raw, *tail])
+        unit = resolve_unit_org(joined)
+        if unit:
+            return joined, (unit['org'] if not unit['review'] else org)
+    return raw, org
 
 
 def resolve_person_org(raw: str, found: str = '') -> dict:
@@ -288,6 +411,11 @@ def resolve_person_org(raw: str, found: str = '') -> dict:
     name, grade = lookup_org_graded(raw, allow_fuzzy=False)
     if grade in AUTO_GRADES:
         return {'org': name, 'review': False, 'unknown': False, 'candidates': []}
+    # '충북국제교육원 다문화교육지원센터' 처럼 상위 기관 + 부서·분원
+    unit = resolve_unit_org(raw)
+    if unit:
+        return {'org': unit['org'], 'review': unit['review'], 'unknown': False,
+                'candidates': unit['candidates']}
     # 줄에 기관만 있고 못 찾으면 parse_people 은 적힌 글을 그대로 넘긴다. 그건 짐작이 아니다.
     guess = (found if found and found != raw else '') or lookup_org(raw) or ''
     if not guess:
@@ -299,13 +427,24 @@ def resolve_person_org(raw: str, found: str = '') -> dict:
 
 
 def search_official_orgs(query: str, limit: int = 200) -> list:
-    """정식 기관명 검색. 적은 글이 이름이나 약칭에 들어 있는 곳을 찾는다 (편집거리 추정은 하지 않는다)."""
-    query = ''.join((query or '').split())
+    """정식 기관명 검색. 적은 글이 이름이나 약칭에 들어 있는 곳을 찾는다 (편집거리 추정은 하지 않는다).
+
+    띄어 쓴 여러 낱말은 모두 들어 있는 곳을 찾는다. '충북국제교육원 다문화' 처럼 상위 기관을
+    줄여 써도, 낱말이 사전에 정확히 있으면 정식명으로 바꿔서 찾는다.
+    """
+    words = (query or '').split()
+    query = ''.join(words)
     if not query:
         return []
+    terms = []
+    for word in words if len(words) > 1 else ():
+        official = _official_parent(word)
+        terms.append({word, official} if official else {word})
     found = []
     for key, name in _ORG_LOOKUP.items():
         if query in key or query in name:
+            found.append(name)
+        elif terms and all(any(t in key or t in name for t in term) for term in terms):
             found.append(name)
     found = list(dict.fromkeys(found))
     found.sort(key=lambda n: (not n.startswith(query), len(n), n))

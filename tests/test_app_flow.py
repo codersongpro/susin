@@ -2140,6 +2140,48 @@ class AppFlowTest(unittest.TestCase):
         self.assertNotIn(FAIL_NO_USER, text)
         self.app._last_run_items = None
 
+    def test_reset_run_clears_results_and_keeps_the_list(self):
+        """[결과 초기화]: 담김/빠짐/동명이인 표시만 지우고 명단과 소속은 남긴다."""
+        from automation import FAIL_NO_USER, FAIL_SAME_NAME_SKIPPED
+        info = self.app_module.messagebox
+        self.app.names_list = [
+            {'org': '가초', 'name': '갑', 'failure_reason': FAIL_NO_USER},
+            {'org': '나초', 'name': '을', 'added': True},
+            {'org': '다초', 'name': '병', 'failure_reason': FAIL_SAME_NAME_SKIPPED,
+             'same_name_count': 3},
+        ]
+        self.app._last_run_items = list(self.app.names_list)
+        self.app._known_selected = {'을': 1}
+
+        # 묻는 창에서 [아니요] 를 누르면 아무것도 지우지 않는다
+        with patch.object(info, 'askyesno', return_value=False):
+            self.assertFalse(self.app._reset_run())
+        self.assertTrue(self.app.names_list[1].get('added'))
+
+        with patch.object(info, 'askyesno', return_value=True) as asked:
+            self.assertTrue(self.app._reset_run())
+        self.assertIn('선택된 사용자', asked.call_args.args[1])
+        for item in self.app.names_list:
+            for key in ('added', 'failure_reason', 'same_name_count'):
+                self.assertNotIn(key, item)
+        self.assertEqual([i['name'] for i in self.app.names_list], ['갑', '을', '병'])
+        self.assertEqual(self.app.names_list[0]['org'], '가초')
+        self.assertIsNone(self.app._last_run_items)
+        self.assertIsNone(self.app._known_selected)
+        self.assertEqual(self.app._failed_items(), [])
+
+        # 지울 것이 없으면 알리기만 한다
+        with patch.object(info, 'showinfo') as shown:
+            self.assertFalse(self.app._reset_run())
+        self.assertIn('없습니다', shown.call_args.args[1])
+
+    def test_reset_run_is_refused_while_running(self):
+        info = self.app_module.messagebox
+        with patch.object(self.app, '_automation_is_running', return_value=True), \
+                patch.object(info, 'showwarning') as warned:
+            self.assertFalse(self.app._reset_run())
+        warned.assert_called_once()
+
     def test_no_result_skipped_keeps_the_no_user_reason(self):
         from automation import FAIL_NO_USER
         item, _asked, _clicked = self._run_with('empty', [], choice='skip')
