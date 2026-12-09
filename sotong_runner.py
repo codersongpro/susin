@@ -121,6 +121,8 @@ class SotongRunner:
         # 시작할 때 [선택된 사용자] 를 읽어 둔다. 소통메신저는 처음 읽힐 때 화면 내용을 덜 내주거나
         # 늦게 내줘서, 첫 두 사람이 담기고도 '추가 여부 확인 필요' 로 남았다. 두 번 같게 읽힐 때까지 본다.
         self._known_selected = self._settled_selected() if run_items else None
+        last_good = self._known_selected   # 가장 최근에 제대로 읽은 [선택된 사용자]
+        pending = []                       # 추가 확인을 뒤로 미룬 사람 (_settle_pending)
 
         for idx, item in enumerate(run_items):
             if self.stop_flag.is_set():
@@ -216,7 +218,10 @@ class SotongRunner:
                     break
                 if before_add is None and no_result is None:
                     # 검색 전에 못 읽었으면 결과가 뜬 뒤 한 번 더 읽는다 (누르기 전이라 목록은 그대로다).
-                    before_add = self._run_on_ui(self._read_add_observation)
+                    # 처음에는 화면 읽기가 느리니 넉넉히 기다린다.
+                    before_add = self._run_on_ui(lambda: self._read_add_observation(5.0))
+                if before_add is not None:
+                    last_good = before_add
                 if no_result is not None and not manual:
                     # 검색 결과가 없으면 자동 선택을 끝내지 않는다 (사용자 요청). 확인을 받고 다음 사람으로
                     # 이어 간다. 그 사이 직접 담았으면 '이름 일치, 본인 확인 필요' 로 남긴다.
@@ -283,13 +288,21 @@ class SotongRunner:
                     ok += 1
                     item['added'] = True
                     self._log('✓ 선택 목록에서 추가를 확인했습니다\n')
+                    last_good = self._known_selected or last_good
+                    settled = self._settle_pending(pending, self._known_selected)
+                    ok += len(settled)
+                    fail -= len(settled)
                 else:
                     fail += 1
                     reason = {'duplicate': FAIL_DUPLICATE, 'skipped': FAIL_SAME_NAME_SKIPPED,
                               'manual_observed': reconcile.NAME_ONLY, 'changed': FAIL_SEARCH_STALE,
                               }.get(result, FAIL_ADD_UNCONFIRMED)
                     self._mark_failed(idx, reason, item)
-                    self._log(f'{reason}\n')
+                    detail = getattr(self, '_add_detail', '') if reason == FAIL_ADD_UNCONFIRMED else ''
+                    self._log(f'{reason}{detail}\n')
+                    if result in ('unconfirmed', 'unreadable') and not (manual or same_name):
+                        # 뒤에서 목록이 제대로 읽히면 다시 확인한다 (_settle_pending)
+                        pending.append((idx, item, name, before_add if before_add is not None else last_good))
                     # 저절로 눌렀는데 목록에 그 이름이 안 늘었으면 엉뚱한 줄을 눌렀을 수 있다.
                     # 예전에는 자동 선택을 통째로 끝냈다. 이제 확인을 받은 뒤 다음 사람으로 이어 간다
                     # (사용자 요청). 사람이 [선택된 사용자] 를 보고 넘어가므로 안전장치는 그대로다.
@@ -331,6 +344,13 @@ class SotongRunner:
                         self._log('     창이 가려져 있어 이 분은 건너뛰고 이어 갑니다. 끝난 뒤 확인해 주세요.\n')
 
             self._update_progress(idx + 1, total)
+
+        if pending and not self.stop_flag.is_set() and self._run_dialog_hwnd is not None:
+            # 마지막으로 한 번 더 읽어 미뤄 둔 사람을 확인한다
+            settled = self._settle_pending(
+                pending, self._run_on_ui(lambda: self._read_add_observation(5.0)))
+            ok += len(settled)
+            fail -= len(settled)
 
         self._known_selected = None
         stopped = self.stop_flag.is_set() or halted
@@ -425,7 +445,7 @@ class SotongRunner:
             return 'duplicate'
         return 'unconfirmed'
 
-    def _read_add_observation(self):
+    def _read_add_observation(self, max_seconds: float = 2.5):
         """같은 창의 선택 목록을 스크롤 없이 읽어 이름별 수를 센다."""
         window, point = self._run_dialog_hwnd, self._arrow_point()
         if window is None or point is None or not self._window_contains(window, point):
@@ -433,9 +453,10 @@ class SotongRunner:
         uia, _why = self._uia()
         if uia is None:
             return None
-        nodes = self._uia_nodes(uia, window, min_x=point[0], include_set_metadata=True, max_seconds=2.5)
+        nodes = self._uia_nodes(uia, window, min_x=point[0], include_set_metadata=True,
+                                max_seconds=max_seconds)
         if not getattr(nodes, 'complete', True):
-            logging.info('선택 목록 확인 실패: 창을 시간 안에 다 읽지 못함')
+            logging.info('선택 목록 확인 실패: 창을 %s초 안에 다 읽지 못함', max_seconds)
             return None
         rows = selected_person_rows(nodes, point[0])
         total = self._selected_total(window, point, nodes)
@@ -450,7 +471,31 @@ class SotongRunner:
             logging.info('선택 목록 확인 실패: [선택된 사용자] 목록을 찾지 못함')
             return None
         names = [reconcile.person_name_from_row(row) for row in rows]
-        return Counter(names) if all(names) else None
+        if not all(names):
+            logging.info('선택 목록 확인 실패: 이름을 뽑지 못한 줄 %s개',
+                         sum(not n for n in names))
+            return None
+        return Counter(names)
+
+    @staticmethod
+    def _added_one(before, after, name) -> bool:
+        """누르기 전 목록과 견줘 그 이름이 정확히 하나 늘었고, 다른 이름은 하나도 늘지 않았나.
+
+        예전에는 '누르기 전 목록 + 그 이름' 과 완전히 같아야 했다. 목록이 아래로 밀려
+        맨 위 사람이 화면 밖으로 나가면(스크롤 없이 보이는 줄만 읽는다) 담겼어도 확인 실패였다.
+        다른 이름이 늘었으면 엉뚱한 사람이 들어갔을 수 있으니 그때는 여전히 실패로 둔다.
+        """
+        if before is None or after is None:
+            return False
+        if after.get(name, 0) != before.get(name, 0) + 1:
+            return False
+        return all(count <= before.get(other, 0)
+                   for other, count in after.items() if other != name)
+
+    # 담은 뒤 [선택된 사용자] 를 다시 읽으며 기다리는 시간(초). 소통메신저 화면 읽기가 처음에는
+    # 느려서 한 번 읽는 데 2초를 넘기기도 한다. 한 번도 못 읽었으면 READ_WAIT_COLD 까지 더 기다린다.
+    READ_WAIT = 6.0
+    READ_WAIT_COLD = 12.0
 
     def _wait_for_added(self, name, before, watch_popup=False):
         """[선택된 사용자] 에 그 이름이 하나 늘 때까지 다시 읽는다.
@@ -458,21 +503,27 @@ class SotongRunner:
         watch_popup 이면 그사이 늦게 뜬 안내창도 본다. 예전에는 누를 때마다 안내창을 0.5초씩
         무조건 기다렸다. 안내창은 드물게 뜨므로 짧게만 기다리고, 목록을 읽는 동안 마저 살핀다.
         """
+        self._add_detail = ''
         if before is None:
+            self._add_detail = ' (담기 전 목록을 못 읽음)'
             return 'unreadable'
-        expected = before + Counter({name: 1})
-        # 한 번 읽는 데 2초 넘게 걸릴 수 있으니, 두세 번은 다시 읽을 만큼 기다린다
-        deadline = time.monotonic() + 6.0
+        started = time.monotonic()
         readable = False
+        max_seconds = 2.5
         dialogs_before = getattr(self, '_dialogs_before_add', None) if watch_popup else None
         while not self.stop_flag.is_set():
-            remaining = deadline - time.monotonic()
+            limit = self.READ_WAIT if readable else self.READ_WAIT_COLD
+            remaining = started + limit - time.monotonic()
             if remaining <= 0:
                 break
-            after = self._run_on_ui(self._read_add_observation, timeout=remaining)
-            if after == expected:
+            after = self._run_on_ui(lambda: self._read_add_observation(max_seconds),
+                                    timeout=remaining)
+            if self._added_one(before, after, name):
                 self._known_selected = after
                 return 'ok'
+            if after is None:
+                # 시간 안에 다 못 읽었으면 다음에는 조금 더 오래 읽는다
+                max_seconds = min(5.0, max_seconds + 1.0)
             readable |= after is not None
             if dialogs_before is not None:
                 appeared = self._new_owned_dialogs(dialogs_before)
@@ -483,13 +534,18 @@ class SotongRunner:
             self.stop_flag.wait(min(0.1, remaining))
         if self.stop_flag.is_set():
             return 'stopped'
+        self._add_detail = ' (목록에 그 이름이 늘지 않음)' if readable else ' (담은 뒤 목록을 못 읽음)'
+        logging.info('추가 확인 실패: %s', self._add_detail.strip(' ()'))
         return 'unconfirmed' if readable else 'unreadable'
 
     def _do_select(self, name, before, org='', verify=True) -> str:
         if self.stop_flag.is_set():
             return 'stopped'
         check = (lambda: self._run_on_ui(lambda: self._read_search_count(name, org)) == 1) if verify else None
+        self._add_detail = ''
         result = self._click_add_once(POPUP_WAIT_FAST, still_matches=check)
+        if result == 'unconfirmed':
+            self._add_detail = ' (누른 뒤 안내창이 뜸)'
         if result == 'clicked':
             result = self._wait_for_added(name, before, watch_popup=True)
         if result == 'duplicate':
@@ -500,8 +556,38 @@ class SotongRunner:
             if before.get(name, 0) >= 1:
                 self._known_selected = before
                 return 'duplicate'
+            self._add_detail = ' (이미 선택됨 안내가 떴지만 담기 전 목록에 없던 이름)'
             return 'unconfirmed'
         return result
+
+    def _settle_pending(self, pending, observed) -> list:
+        """앞에서 '추가 여부 확인 필요' 로 남긴 사람을 지금 읽은 목록으로 다시 확인한다.
+
+        처음 한두 사람은 소통메신저 화면 읽기가 덜 깨어 있어 담기고도 확인을 못 했다
+        (사용자 보고 2026-12). 뒷사람을 담고 목록이 제대로 읽히면, 앞사람의 이름이 그 사람을
+        담기 전 목록보다 하나 늘어 있는지 본다. 늘었으면 담긴 것으로 바로잡는다.
+        담기 전 목록을 모르는 사람은 짐작하지 않고 그대로 둔다 (끝난 뒤 비교가 다시 본다).
+        """
+        if observed is None or not pending:
+            return []
+        settled = []
+        for entry in list(pending):
+            idx, item, name, baseline = entry
+            if baseline is None or observed.get(name, 0) < baseline.get(name, 0) + 1:
+                continue
+            if sum(other[2] == name for other in pending) > 1:
+                continue   # 같은 이름이 둘 이상 남아 있으면 누가 담겼는지 알 수 없다
+            pending.remove(entry)
+            settled.append(entry)
+            item['added'] = True
+
+            def clear(it=item):
+                it.pop('failure_reason', None)
+                self._rebuild_parsed_list()
+            self.root.after(0, clear)
+            self._log(f'     [{idx + 1}] {name}: 뒤에 목록을 다시 읽어 추가를 확인했습니다 ✓\n')
+            logging.info('추가 확인 미뤄 둔 순번 %s: 뒤에 목록에서 확인', idx + 1)
+        return settled
 
     _win32gui_warned = False
 

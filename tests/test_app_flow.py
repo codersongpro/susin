@@ -2026,6 +2026,87 @@ class AppFlowTest(unittest.TestCase):
         finally:
             self.app._run_dialog_hwnd = None
 
+    def test_added_check_survives_the_list_scrolling(self):
+        """목록이 밀려 맨 위 사람이 안 보여도, 그 이름이 하나 늘고 다른 이름이 안 늘었으면 담긴 것이다."""
+        m = self.app_module
+        before = m.Counter({'갑': 1, '을': 1})
+        self.assertTrue(self.app._added_one(before, m.Counter({'을': 1, '병': 1}), '병'))
+        self.assertTrue(self.app._added_one(before, before + m.Counter({'병': 1}), '병'))
+        # 다른 이름이 늘었으면 엉뚱한 사람이 들어갔을 수 있다
+        self.assertFalse(self.app._added_one(before, m.Counter({'갑': 1, '을': 1, '병': 1, '정': 1}), '병'))
+        # 그 이름이 안 늘었거나 둘 늘었으면 아니다
+        self.assertFalse(self.app._added_one(before, before, '병'))
+        self.assertFalse(self.app._added_one(before, before + m.Counter({'병': 2}), '병'))
+        self.assertFalse(self.app._added_one(None, before, '병'))
+
+    def test_added_check_waits_longer_while_the_list_cannot_be_read(self):
+        """처음에는 목록 읽기가 느려 시간 안에 못 읽는다. 더 오래 읽으며 기다린다."""
+        m = self.app_module
+        before = m.Counter()
+        reads = iter([None, None, None, m.Counter({'갑': 1})])
+        seconds = []
+
+        def read(max_seconds=2.5):
+            seconds.append(max_seconds)
+            return next(reads)
+
+        self.app.stop_flag.clear()
+        with patch.object(self.app, '_read_add_observation', side_effect=read), \
+                patch.object(self.app.stop_flag, 'wait', return_value=False):
+            self.assertEqual(self.app._wait_for_added('갑', before), 'ok')
+        self.assertEqual(seconds, [2.5, 3.5, 4.5, 5.0])
+
+    def test_unconfirmed_add_is_settled_when_a_later_read_shows_it(self):
+        """첫 사람이 '추가 여부 확인 필요' 여도 뒷사람을 담고 읽은 목록에 그 이름이 늘었으면 담김으로 바로잡는다."""
+        from automation import FAIL_ADD_UNCONFIRMED
+        m = self.app_module
+        items = [{'org': '가초', 'name': '갑돌'}, {'org': '나초', 'name': '을순'},
+                 {'org': '다초', 'name': '병문'}]
+        self.app.names_list = items
+        self.app.stop_flag.clear()
+        lines = []
+
+        def select(name, before, org='', verify=True):
+            if name == '갑돌':
+                return 'unconfirmed'
+            # 갑돌도 실제로는 담겨 있었다
+            self.app._known_selected = m.Counter({'갑돌': 1, '을순': 1, '병문': 1}
+                                                 if name == '병문' else {'갑돌': 1, '을순': 1})
+            return 'ok'
+
+        try:
+            with patch.dict(self.app.config.data, {'manual_confirm': False, 'confirm_each': False}), \
+                    patch.object(self.app.root, 'after', side_effect=lambda _ms, fn: fn()), \
+                    patch.object(m.time, 'sleep', lambda *_: None), \
+                    patch.object(self.app, '_result_pixels', return_value=None), \
+                    patch.object(self.app, '_do_search'), \
+                    patch.object(self.app, '_wait_for_result', return_value='new'), \
+                    patch.object(self.app, '_read_search_count', return_value=1), \
+                    patch.object(self.app, '_read_add_observation', return_value=m.Counter()), \
+                    patch.object(self.app, '_do_select', side_effect=select), \
+                    patch.object(self.app, '_log', side_effect=lines.append), \
+                    patch.object(self.app, '_done') as done:
+                self.app._worker(tuple(items))
+            self.assertTrue(all(item.get('added') for item in items))
+            self.assertNotIn('failure_reason', items[0])
+            self.assertTrue(any(FAIL_ADD_UNCONFIRMED in line for line in lines))
+            self.assertTrue(any('갑돌: 뒤에 목록을 다시 읽어 추가를 확인' in line for line in lines))
+            self.assertEqual(done.call_args.args[:2], (3, 0))
+        finally:
+            self.app.names_list = []
+
+    def test_unconfirmed_add_is_not_settled_without_a_known_list(self):
+        """담기 전 목록을 몰랐으면 뒤에 그 이름이 보여도 짐작으로 담김 처리하지 않는다."""
+        m = self.app_module
+        item = {'org': '가초', 'name': '갑돌'}
+        pending = [(0, item, '갑돌', None)]
+        self.assertEqual(self.app._settle_pending(pending, m.Counter({'갑돌': 1})), [])
+        self.assertFalse(item.get('added'))
+        # 같은 이름이 둘 남아 있으면 누가 담겼는지 모른다
+        twin = {'org': '나초', 'name': '갑돌'}
+        pending = [(0, item, '갑돌', m.Counter()), (1, twin, '갑돌', m.Counter())]
+        self.assertEqual(self.app._settle_pending(pending, m.Counter({'갑돌': 1})), [])
+
     def test_selected_list_is_read_before_searching(self):
         """[선택된 사용자] 는 검색하기 전에 읽는다 (검색 결과가 그려진 뒤에 읽으면 느리다)."""
         m = self.app_module
