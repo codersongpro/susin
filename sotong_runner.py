@@ -165,9 +165,11 @@ class SotongRunner:
                     break
                 # 검색 결과가 안 떴으면 사람이 직접 고른다. 건너뛰면 이 사유로 남는다.
                 no_result = None
+                detail = ''   # 진행 기록에 적는 까닭 (다음에 같은 일이 생기면 원인을 바로 알 수 있게)
                 if found != 'new':
                     no_result_streak += 1
                     no_result = FAIL_SEARCH_STALE if found == 'stale' else FAIL_NO_USER
+                    detail = ' (결과 칸 화면이 그대로)' if found == 'stale' else ''
                     if no_result_streak == 3:
                         self._log(
                             '\n     연달아 결과를 못 찾았습니다. 검색 후 대기 시간을 늘리거나 '
@@ -204,6 +206,7 @@ class SotongRunner:
                         # 끝까지 앞 검색의 수만 보였다. 이 사람의 결과인지 모르므로 누르지 않는다
                         # (끝난 뒤 목록에 나오고 [빠진 사람만 다시 시도] 로 다시 찾는다).
                         no_result = FAIL_SEARCH_STALE
+                        detail = ' (결과 수나 첫 줄이 앞 검색 것으로 읽힘)'
                     if many == 0:
                         # '검색 결과(0명)' 이 결과 칸에 그려지면 화면이 바뀌어 결과가 뜬 것처럼 보인다.
                         # 그대로 첫 줄을 누르면 아무도 안 담겨 자동 선택이 멈췄다. 결과 없음으로 본다.
@@ -220,7 +223,7 @@ class SotongRunner:
                     if defer:
                         fail += 1
                         self._mark_failed(idx, no_result, item)
-                        self._log(f'{no_result}, 끝난 뒤 확인해 주세요\n')
+                        self._log(f'{no_result}{detail}, 끝난 뒤 확인해 주세요\n')
                         self._update_progress(idx + 1, total)
                         continue
                     self._log('검색 결과가 없어 확인을 기다립니다. ')
