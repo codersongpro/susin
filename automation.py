@@ -535,6 +535,39 @@ def search_count_in(nodes, pattern):
     return None
 
 
+def search_count_near(nodes, pattern, point):
+    """보이는 '검색 결과(N명)' 글 가운데 결과 첫 줄 바로 위의 것. (수, 헷갈림) 을 준다.
+
+    이름만으로 검색해 결과가 여럿 나온 뒤에는 그때의 '검색 결과(N명)' 글이 화면 읽어 주기에
+    남아 새 글과 함께 읽혔다. 앞의 것을 집으면 그 뒤 사람마다 낡은 수를 읽어, 동명이인으로
+    건너뛰거나 '검색 결과 안 바뀜' 으로 줄줄이 넘어갔다. 그래서 결과 첫 줄에서 위로 가장 가까운
+    글을 고른다. 그래도 수가 다른 글이 둘이면 헷갈림(True)으로 알리고 수는 주지 않는다.
+    """
+    x, y = point
+    found = []
+    for node in nodes:
+        if node.get('offscreen'):
+            continue
+        matched = pattern.search(node.get('name') or '')
+        if matched:
+            found.append((int(matched.group(1)), node['rect']))
+    if not found:
+        return None, False
+    values = {value for value, _rect in found}
+    if len(values) == 1:
+        return values.pop(), False
+    # 숨은 판의 글은 크기가 0 으로 남기도 한다. 크기가 있는 것을 먼저 본다.
+    sized = [(v, r) for v, r in found if r[2] > r[0] and r[3] > r[1]]
+    pool = sized or found
+    above = [(y - r[3], v) for v, r in pool if r[3] <= y + 2]
+    candidates = above or [(abs(y - r[1]), v) for v, r in pool]
+    nearest = min(distance for distance, _v in candidates)
+    picked = {v for distance, v in candidates if distance == nearest}
+    if len(picked) == 1:
+        return picked.pop(), False
+    return None, True
+
+
 _ROW_PERSON_RE = re.compile(r'([가-힣]{2,5})\s*\[[^\]]+\]')
 
 

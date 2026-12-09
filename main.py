@@ -44,6 +44,7 @@ from automation import (
     FAIL_SAME_NAME_SKIPPED,
     count_message_for,
     search_count_in,
+    search_count_near,
     search_row_matches,
     search_row_names,
     merge_scrolled_rows,
@@ -4517,13 +4518,40 @@ class App(SotongRunner):
         # 창 전체를 읽으면 [전체조직] 조직도 요소가 수천 개라 시간 안에 못 끝낸다.
         # 결과 첫 줄에서 위로 올라가며 '검색 결과(N명)' 이 든 가장 작은 판만 읽는다.
         nodes = self._search_area_nodes(uia, (x, y)) if x is not None else None
-        if nodes is None:
-            nodes = self._uia_nodes(uia, window, max_seconds=2.5, skip_offscreen=True)
-            if not getattr(nodes, 'complete', True):
-                self._note_search_check('창을 시간 안에 다 읽지 못함')
-                return None
+        area_stale = None
+        if nodes is not None:
+            self._stale_search_count = None
+            count = self._judge_search_nodes(nodes, point, x, y, expected_name, expected_org)
+            if not self._stale_search_count:
+                return count
+            # 결과 자리 둘레만 읽었더니 앞 검색의 것으로 보인다. 앞 검색의 판이 그 자리에 남아
+            # 그쪽만 읽혔을 수 있으니, 창 전체를 한 번 읽어 다시 판정한다.
+            area_stale = self._stale_search_count
+            logging.info('결과 자리 둘레가 앞 검색 것으로 보여 창 전체를 다시 읽음')
+        nodes = self._uia_nodes(uia, window, max_seconds=2.5, skip_offscreen=True)
+        if not getattr(nodes, 'complete', True):
+            self._note_search_check('창을 시간 안에 다 읽지 못함')
+            self._stale_search_count = area_stale
+            return None
+        self._stale_search_count = None
+        return self._judge_search_nodes(nodes, point, x, y, expected_name, expected_org)
+
+    def _judge_search_nodes(self, nodes, point, x, y, expected_name, expected_org):
+        """읽어 온 요소로 '검색 결과(N명)' 을 판정한다. 앞 검색의 것으로 보이면 _stale_search_count 를 남긴다."""
         visible = [node for node in nodes if not node.get('offscreen')]
-        count = search_count_in(visible, SEARCH_COUNT_RE)
+        if x is not None:
+            # 이름만으로 검색해 결과가 여럿 나온 뒤에는 그때의 '검색 결과(N명)' 글이 남아 함께 읽힌다.
+            # 맨 앞 것을 집으면 그 뒤 사람마다 낡은 수를 읽어 줄줄이 건너뛰었다. 결과 첫 줄 바로 위의 글을 쓴다.
+            count, mixed = search_count_near(visible, SEARCH_COUNT_RE, (x, y))
+            labels = sum(1 for node in visible if SEARCH_COUNT_RE.search(node.get('name') or ''))
+            if labels > 1:
+                logging.info('검색 결과 글이 %d개 보임, 고른 수: %s', labels, count)
+            if mixed:
+                # 어느 것이 이번 결과인지 모른다. 수를 못 읽은 것으로 본다 (낡은 수로 판정하지 않는다).
+                self._note_search_check('수가 다른 검색 결과 글이 같은 자리에 여럿')
+                return None
+        else:
+            count = search_count_in(visible, SEARCH_COUNT_RE)
         if count is None:
             self._note_search_check("'검색 결과(N명)' 글을 찾지 못함")
         if count is None or count == 0 or expected_name is None:

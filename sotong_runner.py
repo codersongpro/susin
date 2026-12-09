@@ -91,6 +91,24 @@ class SotongRunner:
         except Exception as exc:
             logging.info('클립보드를 되돌리지 못했습니다: %s', exc)
 
+    SETTLE_SECONDS = 5.0
+
+    def _settled_selected(self):
+        """[선택된 사용자] 를 두 번 같게 읽힐 때까지 읽는다 (최대 SETTLE_SECONDS). 못 읽으면 None."""
+        if self._run_dialog_hwnd is None:
+            return None
+        deadline = time.monotonic() + self.SETTLE_SECONDS
+        last = self._run_on_ui(self._read_add_observation)
+        while not self.stop_flag.is_set() and time.monotonic() < deadline:
+            if self.stop_flag.wait(0.3):
+                break
+            now = self._run_on_ui(self._read_add_observation)
+            if now is not None and now == last:
+                return now
+            last = now
+        logging.info('시작할 때 [선택된 사용자] 가 안정되게 읽히지 않음')
+        return None
+
     def _run_people(self, run_items):
         ok = fail = 0
         manual = self.config.data.get('manual_confirm', False)
@@ -100,7 +118,9 @@ class SotongRunner:
         total = len(run_items)
         no_result_streak = 0
         halted = False
-        self._known_selected = None
+        # 시작할 때 [선택된 사용자] 를 읽어 둔다. 소통메신저는 처음 읽힐 때 화면 내용을 덜 내주거나
+        # 늦게 내줘서, 첫 두 사람이 담기고도 '추가 여부 확인 필요' 로 남았다. 두 번 같게 읽힐 때까지 본다.
+        self._known_selected = self._settled_selected() if run_items else None
 
         for idx, item in enumerate(run_items):
             if self.stop_flag.is_set():
@@ -122,9 +142,6 @@ class SotongRunner:
                 self._known_selected = None
                 if before_add is None:
                     before_add = self._run_on_ui(self._read_add_observation)
-                    if before_add is None and idx == 0 and not self.stop_flag.is_set():
-                        # 소통메신저는 처음 읽힐 때에야 화면 내용을 내준다. 한 번만 다시 읽는다.
-                        before_add = self._run_on_ui(self._read_add_observation)
 
                 # 검색 전 결과 영역을 기억해 둔다. 앞사람의 결과가 남아 있는
                 # 사이에 눌러 엉뚱한 사람이 들어가는 일을 막는다.
@@ -194,6 +211,9 @@ class SotongRunner:
                 if self.stop_flag.is_set():
                     self._mark_failed(idx, FAIL_MANUAL_STOP, item)
                     break
+                if before_add is None and no_result is None:
+                    # 검색 전에 못 읽었으면 결과가 뜬 뒤 한 번 더 읽는다 (누르기 전이라 목록은 그대로다).
+                    before_add = self._run_on_ui(self._read_add_observation)
                 if no_result is not None and not manual:
                     # 검색 결과가 없으면 자동 선택을 끝내지 않는다 (사용자 요청). 확인을 받고 다음 사람으로
                     # 이어 간다. 그 사이 직접 담았으면 '이름 일치, 본인 확인 필요' 로 남긴다.

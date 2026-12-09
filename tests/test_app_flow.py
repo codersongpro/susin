@@ -1848,6 +1848,45 @@ class AppFlowTest(unittest.TestCase):
             self.app._worker(())
         self.assertEqual(board['text'], '검색어')
 
+    def test_left_over_count_from_a_name_only_search_is_not_read(self):
+        """이름만으로 검색해 여럿 나온 뒤 남은 '검색 결과(3명)' 대신 결과 첫 줄 바로 위의 새 글을 읽는다.
+
+        예전에는 앞에 있는 낡은 글을 읽어 그 뒤 사람마다 '검색 결과 안 바뀜' 으로 줄줄이 건너뛰었다.
+        """
+        old = {'id': 9, 'parent': 0, 'type': 50020, 'rect': (10, 20, 200, 40),
+               'name': '검색 결과(3명)', 'offscreen': False}
+        area = [self._search_area(1, '김민혁')[0], old, *self._search_area(1, '김민혁')[1:]]
+        self.assertEqual(self._count_from_area(area, '김민혁'), 1)
+        self.assertIsNone(self.app._stale_search_count)
+
+    def test_two_different_counts_in_the_same_place_are_not_trusted(self):
+        """수가 다른 글이 같은 자리에 둘이면 어느 쪽도 믿지 않는다 (앞 검색 것으로 판정하지도 않는다)."""
+        twin = {'id': 9, 'parent': 0, 'type': 50020, 'rect': (10, 70, 200, 90),
+                'name': '검색 결과(3명)', 'offscreen': False}
+        area = [*self._search_area(1, '김민혁'), twin]
+        self.assertIsNone(self._count_from_area(area, '김민혁'))
+        self.assertIsNone(self.app._stale_search_count)
+
+    def test_stale_looking_area_is_read_again_from_the_whole_window(self):
+        """결과 자리 둘레만 앞 검색 것으로 보이면 창 전체를 읽어 다시 판정한다."""
+        gui, _sent = self._fake_messenger(list_class='Chrome_RenderWidgetHostHWND')
+        whole = self._search_area(1, '김민혁')
+        whole[0]['rect'] = (0, 0, 800, 600)
+        saved = {k: self.app.config.data.get(k) for k in ('result_first_x', 'result_first_y')}
+        self.app.config.data.update(result_first_x=150, result_first_y=115)
+        try:
+            with patch.object(self.app, '_win32gui', return_value=gui), \
+                    patch.object(self.app, '_snapshot_dialogs', return_value={10, 20}), \
+                    patch.object(self.app, '_uia', return_value=(object(), '')), \
+                    patch.object(self.app, '_search_area_nodes',
+                                 return_value=self._search_area(3, '박영희')), \
+                    patch.object(self.app, '_uia_nodes', return_value=whole) as read_all:
+                self.assertEqual(self.app._read_search_count('김민혁', '죽리초등학교'), 1)
+        finally:
+            self.app.config.data.update(saved)
+        read_all.assert_called_once()
+        self.assertIsNone(self.app._stale_search_count)
+
     def test_one_result_showing_someone_else_is_not_clicked_blindly(self):
         """'1명' 인데 첫 줄이 다른 사람이면 앞 검색 결과로 본다 (못 읽음으로 보고 누르지 않는다)."""
         self.assertIsNone(self._count_from_area(self._search_area(1, '박영희'), '김민혁'))
@@ -1972,6 +2011,20 @@ class AppFlowTest(unittest.TestCase):
             app.names_list = []
         clicked.assert_not_called()
         self.assertEqual(item.get('failure_reason'), FAIL_SEARCH_STALE)
+
+    def test_selected_list_is_read_until_it_settles_at_the_start(self):
+        """처음 읽기가 덜 나오면 같은 값이 두 번 읽힐 때까지 본다 (첫 두 사람이 '확인 필요' 로 남던 것)."""
+        m = self.app_module
+        reads = iter([None, m.Counter({'갑': 1}), m.Counter({'갑': 1, '을': 1}),
+                      m.Counter({'갑': 1, '을': 1})])
+        self.app._run_dialog_hwnd = 10
+        self.app.stop_flag.clear()
+        try:
+            with patch.object(self.app, '_read_add_observation', side_effect=lambda: next(reads)), \
+                    patch.object(self.app.stop_flag, 'wait', return_value=False):
+                self.assertEqual(self.app._settled_selected(), m.Counter({'갑': 1, '을': 1}))
+        finally:
+            self.app._run_dialog_hwnd = None
 
     def test_selected_list_is_read_before_searching(self):
         """[선택된 사용자] 는 검색하기 전에 읽는다 (검색 결과가 그려진 뒤에 읽으면 느리다)."""
