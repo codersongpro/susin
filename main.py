@@ -8,7 +8,7 @@
 """
 
 APP_NAME    = '신통픽'
-APP_VERSION = '2.7.3'
+APP_VERSION = '2.7.4'
 
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -4383,6 +4383,14 @@ class App(SotongRunner):
             from comtypes.gen import UIAutomationClient as client
             uia = comtypes.client.CreateObject(
                 client.CUIAutomation, interface=client.IUIAutomation)
+            try:
+                timed_uia = uia.QueryInterface(client.IUIAutomation2)
+                # 요소 순회 제한 시간은 개별 COM 호출이 반환된 뒤에만 확인할 수 있다.
+                # 소통메신저가 첫 검색 결과를 그리는 중이면 공급자 응답부터 제한한다.
+                timed_uia.ConnectionTimeout = 750
+                timed_uia.TransactionTimeout = 1500
+            except Exception as exc:
+                logging.debug('UI 자동화 응답 제한 시간 설정 실패: %s', exc)
             local.uia = uia
             return uia, ''
         except Exception as exc:

@@ -1255,6 +1255,38 @@ class AppFlowTest(unittest.TestCase):
         self.assertFalse(item.get('added'))
         self.assertEqual(item.get('failure_reason'), FAIL_SEARCH_STALE)
 
+    def test_stop_during_result_recheck_does_not_click_add(self):
+        self.app.stop_flag.clear()
+        fake = MagicMock()
+        positions = dict(result_first_x=500, result_first_y=300,
+                         add_button_x=900, add_button_y=600)
+
+        def recheck():
+            self.app.stop_flag.set()
+            return True
+
+        with patch.dict(self.app.config.data, positions), \
+                patch.object(self.app, '_snapshot_dialogs', return_value=set()), \
+                patch.object(self.app, '_check_click_target'), \
+                patch.object(self.app, '_click', fake), \
+                patch.object(self.app_module.time, 'sleep'):
+            self.assertEqual(self.app._click_add_once(still_matches=recheck), 'stopped')
+        fake.assert_called_once_with(500, 300)
+
+    def test_uia_limits_slow_provider_responses(self):
+        comtypes = types.ModuleType('comtypes')
+        comtypes.client = MagicMock()
+        gen = types.ModuleType('comtypes.gen')
+        gen.UIAutomationClient = MagicMock()
+        modules = {'comtypes': comtypes, 'comtypes.client': comtypes.client, 'comtypes.gen': gen}
+        with patch.dict(sys.modules, modules), patch.object(self.app, '_prepare_uia_module'):
+            uia, why = self.app._uia()
+            self.assertEqual(why, '')
+            uia.QueryInterface.assert_called_once_with(gen.UIAutomationClient.IUIAutomation2)
+            timed_uia = uia.QueryInterface.return_value
+            self.assertEqual(timed_uia.ConnectionTimeout, 750)
+            self.assertEqual(timed_uia.TransactionTimeout, 1500)
+
     def test_click_without_a_list_change_is_not_success(self):
         m = self.app_module
         self.app.stop_flag.clear()

@@ -433,7 +433,10 @@ class SotongRunner:
         self._dialogs_before_add = before
         if self.stop_flag.is_set():
             return 'stopped'
-        if still_matches is not None and not still_matches():
+        matches = still_matches is None or still_matches()
+        if self.stop_flag.is_set():
+            return 'stopped'
+        if not matches:
             return 'changed'
         self._check_click_target((ax, ay))
         self._click(ax, ay)
